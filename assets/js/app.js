@@ -469,7 +469,10 @@
     }
 
     function semesterOf(record) {
-        return String(record && (record.semestre_letivo || record.semestre) || getSemester()).trim();
+        const value = String(record && (record.semestre_letivo || record.semestre) || '').trim();
+        const year = String(record && record.ano_letivo || '').trim();
+        if (/^[12]$/.test(value) && /^\d{4}$/.test(year)) return year + '/' + value;
+        return value || getSemester();
     }
 
     function migrateLegacySemesterRecords() {
@@ -1050,7 +1053,7 @@
                 { name: 'nome', label: 'Nome do grupo', required: true, placeholder: 'Ex.: Grupo 1º Ano' },
                 { name: 'descricao', label: 'Descrição', placeholder: 'Descreva o objetivo deste grupo' },
                 { name: 'semestre_letivo', label: 'Semestre letivo', defaultValue: getSemester(), placeholder: 'AAAA/1' },
-                { name: 'turma_ids', label: 'Turmas do grupo', type: 'multi-check', optionsFrom: 'turmas', help: 'Marque todas as turmas que pertencem a este grupo.' }
+                { name: 'turma_ids', label: 'Turmas do grupo', type: 'multi-check', optionsFrom: 'turmas', includeSemester: true, help: 'Marque todas as turmas que pertencem a este grupo.' }
             ],
             columns: [
                 ['nome', 'Grupo'],
@@ -1092,7 +1095,14 @@
                     const ingress = teacher ? teacherIngressName(teacher) : '';
                     return h(name) + (ingress ? '<small class="d-block text-muted">Ingresso: ' + h(ingress) + '</small>' : '');
                 }],
-                ['disciplina_id', 'Disciplina', function (id) { return h(nameById(KEYS.disciplinas, id)); }],
+                ['disciplina_id', 'Disciplina', function (id) {
+                    const discipline = findById(KEYS.disciplinas, id);
+                    if (!discipline) return h(nameById(KEYS.disciplinas, id));
+                    const course = discipline.curso_id
+                        ? nameById(KEYS.cursos, discipline.curso_id, discipline.curso_nome || '')
+                        : discipline.curso_nome || '';
+                    return h(discipline.nome) + (course ? '<small class="text-muted"> - ' + h(course) + '</small>' : '');
+                }],
                 ['semestre_letivo', 'Semestre'],
                 ['grupo_ids', 'Grupos', function (ids) {
                     const names = (Array.isArray(ids) ? ids : []).map(function (id) {
@@ -1750,6 +1760,9 @@
         }).map(function (record) {
             let label = record.nome || record.dia_semana || ('Registro ' + record.id);
             if (field.optionsFrom === 'horarios') label = record.dia_semana + ' · ' + record.hora_inicio + '–' + record.hora_fim + ' · ' + (record.tipo || 'Aula');
+            if (field.includeSemester && field.optionsFrom === 'turmas') {
+                label += ' - ' + semesterOf(record);
+            }
             if (field.includeCourse && field.optionsFrom === 'disciplinas') {
                 const course = record.curso_id
                     ? nameById(KEYS.cursos, record.curso_id, record.curso_nome || '')
@@ -3404,6 +3417,7 @@
             vinculos: [
                 { name: 'professor_id', label: 'Professor', type: 'select' },
                 { name: 'disciplina_id', label: 'Disciplina', type: 'select' },
+                { name: 'curso_id', label: 'Curso', type: 'select' },
                 { name: 'semestre_letivo', label: 'Semestre', type: 'select' }
             ],
             disponibilidade: [
@@ -3439,6 +3453,15 @@
             if (turma.curso_id) return String(turma.curso_id);
             const course = readRecords(KEYS.cursos).find(function (item) {
                 return normalizeCatalogValue(item.nome) === normalizeCatalogValue(turma.curso_nome);
+            });
+            return course ? String(course.id) : '';
+        }
+        if (route === 'vinculos' && name === 'curso_id') {
+            const discipline = findById(KEYS.disciplinas, record.disciplina_id);
+            if (!discipline) return '';
+            if (discipline.curso_id) return String(discipline.curso_id);
+            const course = readRecords(KEYS.cursos).find(function (item) {
+                return normalizeCatalogValue(item.nome) === normalizeCatalogValue(discipline.curso_nome);
             });
             return course ? String(course.id) : '';
         }
