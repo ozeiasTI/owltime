@@ -1080,7 +1080,7 @@
             title: 'Vínculos professor × disciplina', icon: 'bi-link-45deg', key: KEYS.vinculos, module: 'ProfessorDisciplina',
             fields: [
                 { name: 'professor_id', label: 'Professor', type: 'select', optionsFrom: 'professores', includeIngress: true, required: true },
-                { name: 'disciplina_id', label: 'Disciplina', type: 'select', optionsFrom: 'disciplinas', required: true },
+                { name: 'disciplina_id', label: 'Disciplina', type: 'select', optionsFrom: 'disciplinas', includeCourse: true, required: true },
                 { name: 'semestre_letivo', label: 'Semestre letivo', defaultValue: getSemester(), placeholder: 'AAAA/1' },
                 { name: 'grupo_ids', label: 'Grupos de turmas (opcional)', type: 'multi-check', optionsFrom: 'grupos', help: 'Se marcar grupos, este professor será considerado apenas nas turmas deles. Sem grupo, o vínculo continua geral.' },
                 { name: 'prioridade', label: 'Prioridade na grade', type: 'select', defaultValue: 'Não', options: [['Sim', 'Sim'], ['Não', 'Não']], help: 'Prioriza uma dupla consecutiva; no máximo duas aulas, nunca três no mesmo dia.' }
@@ -1750,6 +1750,12 @@
         }).map(function (record) {
             let label = record.nome || record.dia_semana || ('Registro ' + record.id);
             if (field.optionsFrom === 'horarios') label = record.dia_semana + ' · ' + record.hora_inicio + '–' + record.hora_fim + ' · ' + (record.tipo || 'Aula');
+            if (field.includeCourse && field.optionsFrom === 'disciplinas') {
+                const course = record.curso_id
+                    ? nameById(KEYS.cursos, record.curso_id, record.curso_nome || '')
+                    : record.curso_nome || '';
+                if (course) label += ' - ' + course;
+            }
             if (field.optionsFrom === 'grupos') {
                 const turmaNames = (Array.isArray(record.turma_ids) ? record.turma_ids : [])
                     .map(function (id) { return nameById(KEYS.turmas, id, ''); })
