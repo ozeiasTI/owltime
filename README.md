@@ -24,6 +24,10 @@ O Owltime ajuda escolas a organizar cadastros, planejar horários e acompanhar a
 
 Os dados ficam salvos no navegador e dispositivo em uso; não são sincronizados. Faça backups periódicos em **Armazenamento e backup**.
 
+## Semestre letivo
+
+Em **Configurações**, defina o semestre ativo no formato `AAAA/1` ou `AAAA/2`. Ao mudar o período, os cadastros semestrais e as turmas existentes são reetiquetados, mantendo seus IDs; a grade atual é preservada no novo semestre. Exporte um backup antes de fazer a troca. Para consultar um período passado, importe o backup correspondente em **Armazenamento e backup**.
+
 ---
 
 <div align="center">

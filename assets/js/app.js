@@ -138,8 +138,8 @@
             'Use o botão Baixar PNG no item desejado para salvar uma cópia no seu dispositivo. Clique em uma miniatura para abrir a imagem em tamanho maior.'
         ],
         'Configurações': [
-            'Defina o semestre ativo em Semestre letivo. A seleção é aplicada aos cadastros e à Grade oficial.',
-            'Use Copiar dados de outro semestre para iniciar um período com grupos, demandas, vínculos, disponibilidades e eventos existentes.',
+            'Defina o semestre ativo em Semestre letivo. Ao aplicar, os registros existentes são reetiquetados e as turmas recebem o novo ano e semestre.',
+            'Exporte um backup antes de mudar o período. Para consultar um semestre passado, importe o backup correspondente em Armazenamento e backup.',
             'Escolha uma cor pronta ou use o seletor para definir uma cor personalizada. A preferência fica salva neste navegador.',
             'O menu por mouse fica compacto na lateral e expande ao passar o ponteiro ou navegar por teclado. No modo tradicional, use o botão de menu.',
             'No Repositório, baixe as planilhas preenchidas em XLSX ou PDF. Os cadastros principais também oferecem modelos XLSX/CSV para importação.',
@@ -308,13 +308,12 @@
         },
         turmas: {
             filename: 'modelo_turmas.csv',
-            headers: ['ID', 'Nome da turma', 'Curso', 'Ano letivo', 'Período/turno', 'Semestre letivo', 'Status'],
+            headers: ['ID', 'Nome da turma', 'Curso', 'Período/turno', 'Status'],
             aliases: {
                 id: ['id'],
                 nome: ['nome_da_turma', 'nome', 'turma'],
                 curso_nome: ['curso', 'curso_nome', 'nome_do_curso'],
-                ano_letivo: ['ano_letivo', 'ano'], periodo: ['periodo_turno', 'periodo', 'turno'],
-                semestre_letivo: ['semestre_letivo', 'semestre'], status: ['status']
+                periodo: ['periodo_turno', 'periodo', 'turno'], status: ['status']
             }
         }
     };
@@ -460,14 +459,6 @@
         }
     }
 
-    function previousSemester(value) {
-        const parts = /^(\d{4})\/([12])$/.exec(String(value || ''));
-        if (!parts) throw new Error('Informe o semestre no formato AAAA/1 ou AAAA/2.');
-        const year = Number(parts[1]);
-        if (parts[2] === '1' && year === 0) throw new Error('Não há semestre anterior válido para 0000/1.');
-        return parts[2] === '1' ? String(year - 1).padStart(4, '0') + '/2' : String(year).padStart(4, '0') + '/1';
-    }
-
     function semesterOf(record) {
         const value = String(record && (record.semestre_letivo || record.semestre) || '').trim();
         const year = String(record && record.ano_letivo || '').trim();
@@ -556,370 +547,114 @@
         return semesterOf(record) === selectedSemester;
     }
 
+    function renderSemesterTools() {
+        return '<div class="small text-muted mb-3">Semestre ativo: <strong>' + h(getSemester()) + '</strong> · altere-o em Configurações.</div>';
+    }
+
     function groupIdentity(group) {
         return normalizeCatalogValue(group.nome) + '|' +
             (Array.isArray(group.turma_ids) ? group.turma_ids.map(String).sort().join(',') : '');
     }
 
-    function getStoredSemesters() {
-        const keys = [
-            KEYS.grupos, KEYS.demandas, KEYS.vinculos, KEYS.disponibilidade,
-            KEYS.eventosGrade, KEYS.protecoesGrade, KEYS.substituicoes
+    function retagSemesterData(semester) {
+        const selectedSemester = String(semester || '').trim();
+        if (!/^\d{4}\/[12]$/.test(selectedSemester)) {
+            throw new Error('Informe o semestre no formato AAAA/1 ou AAAA/2.');
+        }
+        const previousSemester = getSemester();
+        if (selectedSemester === previousSemester) return { records: 0, unchanged: true };
+        if (!window.confirm(
+            'Esta ação altera o semestre de todos os cadastros e o ano/semestre de todas as turmas, mantendo seus IDs. ' +
+            'A grade e o rascunho do Laboratório atuais serão preservados no novo semestre; outros estados de grade e rascunhos serão removidos. ' +
+            'Exporte um backup antes de continuar. Para consultar um período passado, importe o backup correspondente. Continuar?'
+        )) return null;
+
+        const scopedModules = [
+            [KEYS.turmas, 'Turmas'],
+            [KEYS.grupos, 'Grupos'],
+            [KEYS.demandas, 'TurmaDisciplina'],
+            [KEYS.vinculos, 'ProfessorDisciplina'],
+            [KEYS.disponibilidade, 'ProfessorDisponibilidade'],
+            [KEYS.eventosGrade, 'EventosGrade'],
+            [KEYS.protecoesGrade, 'ProtecoesGrade'],
+            [KEYS.substituicoes, 'SubstituicoesDocentes']
         ];
-        const semesters = new Set([getSemester()]);
-        keys.forEach(function (key) {
-            readRecords(key).forEach(function (record) {
-                const semester = semesterOf(record);
-                if (/^\d{4}\/[12]$/.test(semester)) semesters.add(semester);
-            });
-        });
         const simulationPrefix = 'owltime_simulacao_painel_';
+        const laboratoryPrefix = 'owltime_laboratorio_';
+        const simulationStorageKeys = [];
+        const laboratoryStorageKeys = [];
         for (let index = 0; index < localStorage.length; index += 1) {
-            const key = localStorage.key(index) || '';
-            const match = new RegExp('^(?:' + simulationPrefix + '|owltime_laboratorio_)(\\d{4}/[12])$').exec(key);
-            if (match) semesters.add(match[1]);
+            const key = localStorage.key(index);
+            if (!key) continue;
+            if (key.startsWith(simulationPrefix)) simulationStorageKeys.push(key);
+            if (key.startsWith(laboratoryPrefix)) laboratoryStorageKeys.push(key);
         }
-        return Array.from(semesters).sort(function (a, b) { return b.localeCompare(a); });
-    }
-
-    function semesterCopyDefinitions(sourceSemester) {
-        return [
-            { key: 'grupos', label: 'Grupos', records: readRecords(KEYS.grupos) },
-            { key: 'demandas', label: 'Demandas', records: readRecords(KEYS.demandas) },
-            { key: 'vinculos', label: 'Vínculos professor-disciplina', records: readRecords(KEYS.vinculos) },
-            { key: 'disponibilidade', label: 'PRD e disponibilidade', records: readRecords(KEYS.disponibilidade) },
-            { key: 'eventos', label: 'Eventos aplicados na grade', records: readRecords(KEYS.eventosGrade) }
-        ].map(function (item) {
-            return {
-                key: item.key,
-                label: item.label,
-                count: item.records.filter(function (record) {
-                    return semesterMatches(record, sourceSemester);
-                }).length
-            };
-        });
-    }
-
-    function renderSemesterTools() {
-        return '<div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">' +
-            '<span class="small text-muted">Semestre ativo: <strong>' + h(getSemester()) + '</strong></span>' +
-            '<button class="btn btn-sm btn-outline-primary" type="button" data-action="open-semester-copy" data-target-semester="' +
-            h(getSemester()) + '"><i class="bi bi-copy me-1"></i>Copiar dados de outro semestre</button></div>';
-    }
-
-    function renderSemesterCopyDialog() {
-        const moduleOptions = [
-            ['grupos', 'Grupos'],
-            ['demandas', 'Demandas'],
-            ['vinculos', 'Vínculos professor-disciplina'],
-            ['disponibilidade', 'PRD e disponibilidade'],
-            ['eventos', 'Eventos aplicados na grade']
-        ];
-        return '<dialog class="assignment-dialog" id="semester-copy-dialog" aria-labelledby="semester-copy-title">' +
-            '<div class="assignment-dialog-header"><div><h2 id="semester-copy-title">Copiar dados de outro semestre</h2>' +
-            '<p class="mb-0 text-muted" id="semester-copy-context"></p></div>' +
-            '<button type="button" class="btn-close" data-action="close-semester-copy" aria-label="Fechar"></button></div>' +
-            '<form id="semester-copy-form"><input type="hidden" name="target_semester">' +
-            '<div class="mb-3"><label class="form-label" for="semester-copy-source">Semestre de origem</label>' +
-            '<select class="form-select" id="semester-copy-source" name="source_semester"><option value="">Não copiar dados</option></select></div>' +
-            '<p>Selecione os módulos que deseja replicar. Os registros copiados recebem novos IDs e ficam associados ao semestre de destino, sem alterar a origem.</p>' +
-            '<div class="d-grid gap-2 mb-3">' + moduleOptions.map(function (item) {
-                return '<label class="form-check"><input class="form-check-input semester-copy-module" type="checkbox" name="copy_module" value="' +
-                    item[0] + '"><span class="form-check-label">' + item[1] + ' <small class="text-muted" data-copy-count="' + item[0] + '"></small></span></label>';
-            }).join('') + '</div>' +
-            '<p class="form-text">Ao copiar vínculos que usam grupos, os grupos necessários também serão copiados para manter as associações. As definições de eventos são compartilhadas; aqui são copiadas as aplicações na grade.</p>' +
-            '<div class="d-flex flex-wrap justify-content-end gap-2"><button type="button" class="btn btn-outline-secondary" data-action="close-semester-copy">Cancelar</button>' +
-            '<button type="submit" class="btn btn-primary">Continuar</button></div></form></dialog>';
-    }
-
-    function openSemesterCopyDialog(targetValue) {
-        const target = String(targetValue || '').trim();
-        if (!/^\d{4}\/[12]$/.test(target)) throw new Error('Informe o semestre no formato AAAA/1 ou AAAA/2.');
-        const dialog = document.getElementById('semester-copy-dialog');
-        if (!dialog) throw new Error('A janela de cópia de semestre não está disponível nesta tela.');
-        const form = document.getElementById('semester-copy-form');
-        form.elements.namedItem('target_semester').value = target;
-        const sourceSelect = document.getElementById('semester-copy-source');
-        const sourceSemesters = getStoredSemesters().filter(function (semester) { return semester !== target; });
-        sourceSelect.innerHTML = '<option value="">Não copiar dados</option>' + sourceSemesters.map(function (semester) {
-            return '<option value="' + h(semester) + '">' + h(semester) + '</option>';
-        }).join('');
-        const preferredSource = target === '0000/1' ? '' : previousSemester(target);
-        sourceSelect.value = sourceSemesters.includes(preferredSource) ? preferredSource : (sourceSemesters[0] || '');
-        const updateOptions = function () {
-            const source = sourceSelect.value;
-            document.getElementById('semester-copy-context').textContent = source
-                ? 'Origem: ' + source + ' · destino: ' + target + '.'
-                : 'Nenhum dado será copiado · destino: ' + target + '.';
-            const counts = new Map((source ? semesterCopyDefinitions(source) : []).map(function (item) {
-                return [item.key, item.count];
-            }));
-            dialog.querySelectorAll('.semester-copy-module').forEach(function (input) {
-                const count = counts.get(input.value) || 0;
-                input.checked = false;
-                input.disabled = !source || count === 0;
-                const countLabel = dialog.querySelector('[data-copy-count="' + input.value + '"]');
-                countLabel.textContent = count ? '· ' + count + ' registro(s)' : '· nenhum registro na origem';
-            });
-        };
-        if (!form.dataset.sourceChangeBound) {
-            sourceSelect.addEventListener('change', updateOptions);
-            form.dataset.sourceChangeBound = 'true';
-        }
-        updateOptions();
-        if (!dialog.open) dialog.showModal();
-    }
-
-    function copySemesterModules(source, target, selectedModules) {
-        if (!/^\d{4}\/[12]$/.test(source) || source === target) {
-            throw new Error('Selecione um semestre de origem válido e diferente do destino.');
-        }
-        const selected = new Set(selectedModules);
-        const allKeys = [KEYS.grupos, KEYS.demandas, KEYS.vinculos, KEYS.disponibilidade, KEYS.eventosGrade];
-        const lists = {};
-        allKeys.forEach(function (key) { lists[key] = readRecords(key); });
-        lists[KEYS.protecoesGrade] = readRecords(KEYS.protecoesGrade);
-        const result = {};
-        const copied = {};
-        const groupIds = new Map();
-        let nextGroupId = nextId(lists[KEYS.grupos]);
-        let nextDemandId = nextId(lists[KEYS.demandas]);
-        let nextLinkId = nextId(lists[KEYS.vinculos]);
-        let nextAvailabilityId = nextId(lists[KEYS.disponibilidade]);
-        let nextEventId = nextId(lists[KEYS.eventosGrade]);
-        let nextEventGroup = Date.now();
-        const sourceGroups = lists[KEYS.grupos].filter(function (record) {
-            return semesterMatches(record, source);
-        });
-        const sourceLinks = lists[KEYS.vinculos].filter(function (record) {
-            return semesterMatches(record, source);
-        });
-        const neededGroupIds = new Set();
-        if (selected.has('vinculos')) {
-            sourceLinks.forEach(function (link) {
-                (Array.isArray(link.grupo_ids) ? link.grupo_ids : []).forEach(function (id) {
-                    neededGroupIds.add(String(id));
-                });
-            });
-        }
-        const groupsById = new Map(lists[KEYS.grupos].map(function (group) {
-            return [String(group.id), group];
-        }));
-        const missingGroupIds = Array.from(neededGroupIds).filter(function (id) {
-            return !groupsById.has(id);
-        });
-        if (missingGroupIds.length) {
-            throw new Error('Não foi possível copiar os vínculos: há grupo(s) associado(s) que não existem mais. Corrija os grupos do semestre de origem e tente novamente.');
-        }
-        const linkedGroups = Array.from(neededGroupIds).map(function (id) { return groupsById.get(id); });
-        const groupsToCopy = selected.has('grupos')
-            ? sourceGroups.concat(linkedGroups.filter(function (group) {
-                return !sourceGroups.some(function (sourceGroup) { return String(sourceGroup.id) === String(group.id); });
-            }))
-            : linkedGroups;
-        result[KEYS.grupos] = lists[KEYS.grupos].slice();
-        copied.grupos = 0;
-        copied.gruposExistentes = 0;
-        groupsToCopy.forEach(function (group) {
-            let targetGroup = result[KEYS.grupos].find(function (candidate) {
-                return semesterMatches(candidate, target) && groupIdentity(candidate) === groupIdentity(group);
-            });
-            if (!targetGroup) {
-                targetGroup = Object.assign({}, group, { id: nextGroupId++, semestre_letivo: target });
-                result[KEYS.grupos].push(targetGroup);
-                copied.grupos += 1;
-            } else {
-                copied.gruposExistentes += 1;
-            }
-            groupIds.set(String(group.id), targetGroup.id);
-        });
-
-        result[KEYS.demandas] = lists[KEYS.demandas].slice();
-        copied.demandas = 0;
-        if (selected.has('demandas')) {
-            lists[KEYS.demandas].filter(function (record) {
-                return semesterMatches(record, source);
-            }).forEach(function (record) {
-                const exists = result[KEYS.demandas].some(function (candidate) {
-                    return semesterMatches(candidate, target) &&
-                        String(candidate.turma_id) === String(record.turma_id) &&
-                        String(candidate.disciplina_id) === String(record.disciplina_id);
-                });
-                if (exists) return;
-                result[KEYS.demandas].push(Object.assign({}, record, {
-                    id: nextDemandId++,
-                    semestre_letivo: target
-                }));
-                copied.demandas += 1;
-            });
-        }
-
-        result[KEYS.vinculos] = lists[KEYS.vinculos].slice();
-        copied.vinculos = 0;
-        if (selected.has('vinculos')) {
-            sourceLinks.forEach(function (record) {
-                const exists = result[KEYS.vinculos].some(function (candidate) {
-                    return semesterMatches(candidate, target) &&
-                        String(candidate.professor_id) === String(record.professor_id) &&
-                        String(candidate.disciplina_id) === String(record.disciplina_id);
-                });
-                if (exists) return;
-                result[KEYS.vinculos].push(Object.assign({}, record, {
-                    id: nextLinkId++,
-                    semestre_letivo: target,
-                    grupo_ids: (Array.isArray(record.grupo_ids) ? record.grupo_ids : []).map(function (id) {
-                        return groupIds.has(String(id)) ? groupIds.get(String(id)) : id;
-                    })
-                }));
-                copied.vinculos += 1;
-            });
-        }
-
-        result[KEYS.disponibilidade] = lists[KEYS.disponibilidade].slice();
-        copied.disponibilidade = 0;
-        if (selected.has('disponibilidade')) {
-            lists[KEYS.disponibilidade].filter(function (record) {
-                return semesterMatches(record, source);
-            }).forEach(function (record) {
-                const exists = result[KEYS.disponibilidade].some(function (candidate) {
-                    return semesterMatches(candidate, target) &&
-                        String(candidate.professor_id) === String(record.professor_id) &&
-                        String(candidate.dia_semana) === String(record.dia_semana) &&
-                        String(candidate.tipo || 'indisponibilidade') === String(record.tipo || 'indisponibilidade') &&
-                        String(candidate.horario_id || '') === String(record.horario_id || '');
-                });
-                if (exists) return;
-                result[KEYS.disponibilidade].push(Object.assign({}, record, {
-                    id: nextAvailabilityId++,
-                    semestre_letivo: target
-                }));
-                copied.disponibilidade += 1;
-            });
-        }
-
-        result[KEYS.eventosGrade] = lists[KEYS.eventosGrade].slice();
-        copied.eventos = 0;
-        copied.eventosIgnorados = 0;
-        if (selected.has('eventos')) {
-            const sourceEvents = lists[KEYS.eventosGrade].filter(function (record) {
-                return semesterMatches(record, source);
-            });
-            const targetAssignments = (readSimulation(target).assignments || []);
-            const eventGroups = new Map();
-            sourceEvents.forEach(function (record) {
-                const groupKey = record.evento_grade_id
-                    ? String(record.evento_grade_id)
-                    : 'row:' + String(record.id);
-                if (!eventGroups.has(groupKey)) eventGroups.set(groupKey, []);
-                eventGroups.get(groupKey).push(record);
-            });
-            eventGroups.forEach(function (group) {
-                const fullyPresent = group.every(function (record) {
-                    return result[KEYS.eventosGrade].some(function (candidate) {
-                        return semesterMatches(candidate, target) &&
-                            String(candidate.evento_id) === String(record.evento_id) &&
-                            String(candidate.turma_id) === String(record.turma_id) &&
-                            String(candidate.dia_semana) === String(record.dia_semana) &&
-                            String(candidate.horario_id) === String(record.horario_id);
-                    });
-                });
-                if (fullyPresent) return;
-                const conflict = group.some(function (record) {
-                    const hasTargetEvent = result[KEYS.eventosGrade].some(function (candidate) {
-                        return semesterMatches(candidate, target) &&
-                            String(candidate.turma_id) === String(record.turma_id) &&
-                            String(candidate.dia_semana) === String(record.dia_semana) &&
-                            String(candidate.horario_id) === String(record.horario_id) &&
-                            String(candidate.evento_id) !== String(record.evento_id);
-                    });
-                    const hasProtection = lists[KEYS.protecoesGrade].some(function (candidate) {
-                        return semesterMatches(candidate, target) &&
-                            String(candidate.turma_id) === String(record.turma_id) &&
-                            String(candidate.dia_semana) === String(record.dia_semana) &&
-                            String(candidate.horario_id) === String(record.horario_id);
-                    });
-                    const hasLesson = targetAssignments.some(function (assignment) {
-                        return String(assignment.turma_id) === String(record.turma_id) &&
-                            String(assignment.dia_semana) === String(record.dia_semana) &&
-                            String(assignment.horario_id) === String(record.horario_id);
-                    });
-                    return hasTargetEvent || hasProtection || hasLesson;
-                });
-                if (conflict) {
-                    copied.eventosIgnorados += group.length;
-                    return;
-                }
-                const matchingEvent = result[KEYS.eventosGrade].find(function (candidate) {
-                    return semesterMatches(candidate, target) &&
-                        group.some(function (record) {
-                            return String(candidate.evento_id) === String(record.evento_id) &&
-                                String(candidate.dia_semana) === String(record.dia_semana) &&
-                                String(candidate.horario_id) === String(record.horario_id);
-                        });
-                });
-                const eventGroupId = matchingEvent && matchingEvent.evento_grade_id
-                    ? matchingEvent.evento_grade_id
-                    : 'evento_copia_' + nextEventGroup++;
-                group.forEach(function (record) {
-                    const exists = result[KEYS.eventosGrade].some(function (candidate) {
-                        return semesterMatches(candidate, target) &&
-                            String(candidate.evento_id) === String(record.evento_id) &&
-                            String(candidate.turma_id) === String(record.turma_id) &&
-                            String(candidate.dia_semana) === String(record.dia_semana) &&
-                            String(candidate.horario_id) === String(record.horario_id);
-                    });
-                    if (exists) return;
-                    result[KEYS.eventosGrade].push(Object.assign({}, record, {
-                        id: nextEventId++,
-                        evento_grade_id: eventGroupId,
-                        semestre_letivo: target
-                    }));
-                    copied.eventos += 1;
-                });
-            });
-        }
-
-        const changedKeys = allKeys.filter(function (key) {
-            return (key === KEYS.grupos && copied.grupos > 0) ||
-                (key === KEYS.demandas && copied.demandas > 0) ||
-                (key === KEYS.vinculos && copied.vinculos > 0) ||
-                (key === KEYS.disponibilidade && copied.disponibilidade > 0) ||
-                (key === KEYS.eventosGrade && copied.eventos > 0);
-        });
-        const previousActiveSemester = localStorage.getItem(KEYS.semestre);
+        const activeSimulationRaw = localStorage.getItem(simulationKey(previousSemester));
+        const activeLaboratoryRaw = localStorage.getItem(laboratoryKey(previousSemester));
+        const activeSimulation = activeSimulationRaw === null ? null : readSimulation(previousSemester);
         const previousValues = {};
-        changedKeys.forEach(function (key) { previousValues[key] = localStorage.getItem(key); });
+        scopedModules.forEach(function (item) { previousValues[item[0]] = localStorage.getItem(item[0]); });
+        previousValues[KEYS.semestre] = localStorage.getItem(KEYS.semestre);
+        simulationStorageKeys.concat(laboratoryStorageKeys, [
+            simulationKey(selectedSemester),
+            laboratoryKey(selectedSemester)
+        ]).forEach(function (key) {
+            previousValues[key] = localStorage.getItem(key);
+        });
+
+        const parts = /^(\d{4})\/([12])$/.exec(selectedSemester);
+        let updatedRecords = 0;
         try {
-            setSemester(target);
-            changedKeys.forEach(function (key) {
-                const moduleName = key === KEYS.eventosGrade ? 'EventosGrade' :
-                    key === KEYS.disponibilidade ? 'ProfessorDisponibilidade' :
-                        key === KEYS.vinculos ? 'ProfessorDisciplina' :
-                            key === KEYS.demandas ? 'TurmaDisciplina' : 'Grupos';
-                saveRecords(key, result[key], moduleName);
+            setSemester(selectedSemester);
+            scopedModules.forEach(function (item) {
+                const records = readRecords(item[0]).map(function (record) {
+                    updatedRecords += 1;
+                    if (item[0] === KEYS.turmas) {
+                        return Object.assign({}, record, {
+                            ano_letivo: Number(parts[1]),
+                            semestre_letivo: parts[2]
+                        });
+                    }
+                    const updated = Object.assign({}, record, { semestre_letivo: selectedSemester });
+                    if (Object.prototype.hasOwnProperty.call(record, 'semestre')) {
+                        updated.semestre = selectedSemester;
+                    }
+                    return updated;
+                });
+                saveRecords(item[0], records, item[1]);
             });
+            simulationStorageKeys.concat(laboratoryStorageKeys).forEach(function (key) {
+                localStorage.removeItem(key);
+            });
+            if (activeSimulation) saveSimulation(selectedSemester, activeSimulation);
+            if (activeLaboratoryRaw !== null) {
+                localStorage.setItem(laboratoryKey(selectedSemester), activeLaboratoryRaw);
+            }
         } catch (error) {
+            Object.keys(previousValues).forEach(function (key) {
+                try {
+                    localStorage.removeItem(key);
+                } catch (rollbackError) {
+                    console.error('Falha ao limpar dados durante rollback:', key, rollbackError);
+                }
+            });
             Object.keys(previousValues).forEach(function (key) {
                 try {
                     if (previousValues[key] === null) localStorage.removeItem(key);
                     else localStorage.setItem(key, previousValues[key]);
                 } catch (rollbackError) {
-                    console.error('Falha ao restaurar registros após erro na cópia:', key, rollbackError);
+                    console.error('Falha ao restaurar dados durante a troca de semestre:', key, rollbackError);
                 }
             });
-            try {
-                if (previousActiveSemester === null) localStorage.removeItem(KEYS.semestre);
-                else localStorage.setItem(KEYS.semestre, previousActiveSemester);
-            } catch (rollbackError) {
-                console.error('Falha ao restaurar o semestre após erro na cópia:', rollbackError);
-            }
-            throw new Error('Não foi possível concluir a cópia do semestre. ' + error.message);
+            throw new Error('Não foi possível concluir a troca de semestre; a restauração dos dados foi tentada. ' + error.message);
         }
-        return copied;
+        return { records: updatedRecords, unchanged: false };
     }
 
     function applySemesterSelection(semester) {
-        const selectedSemester = setSemester(semester);
+        const result = retagSemesterData(semester);
+        if (!result) return null;
+        const selectedSemester = getSemester();
         availabilitySemester = selectedSemester;
         editing = null;
         gradeEditingId = null;
@@ -927,8 +662,22 @@
         gradeFocusDay = '';
         gradeFocusSlotId = '';
         render();
-        return selectedSemester;
+        return { semester: selectedSemester, records: result.records, unchanged: result.unchanged };
     }
+
+    function applySemesterFrom(inputId) {
+        const input = document.getElementById(inputId);
+        if (!input) throw new Error('O campo de semestre não está disponível.');
+        const result = applySemesterSelection(String(input.value || '').trim());
+        if (!result) return;
+        if (result.unchanged) {
+            notify('O semestre ' + result.semester + ' já está ativo.', 'info');
+            return;
+        }
+        notify('Semestre atualizado para ' + result.semester + '. ' + result.records +
+            ' registro(s) reetiquetado(s); a grade e o rascunho atuais foram preservados.', 'success');
+    }
+
     function getDemandsForClass(classId, semester) {
         const relations = readRecords(KEYS.demandas).filter(function (row) {
             return String(row.turma_id) === String(classId) && semesterMatches(row, semester);
@@ -951,6 +700,34 @@
                 aulas_semanais: Number(row.aulas_semanais || row.aulas_previstas || 0)
             };
         }).filter(function (row) { return row.disciplina_id && row.aulas_semanais > 0; });
+    }
+
+    function getUnmappedClassReferences(semester) {
+        const activeClassIds = new Set(activeRecords(KEYS.turmas, ['ativa', 'ativo']).map(function (turma) {
+            return String(turma.id);
+        }));
+        const isUnmapped = function (record) {
+            return !activeClassIds.has(String(record.turma_id));
+        };
+        return {
+            demandas: readRecords(KEYS.demandas).filter(function (record) {
+                return semesterMatches(record, semester) &&
+                    Number(record.aulas_semanais || record.aulas_previstas || 0) > 0 &&
+                    isUnmapped(record);
+            }),
+            grupos: readRecords(KEYS.grupos).filter(function (group) {
+                return semesterMatches(group, semester) &&
+                    (Array.isArray(group.turma_ids) ? group.turma_ids : []).some(function (id) {
+                        return !activeClassIds.has(String(id));
+                    });
+            }),
+            eventos: readRecords(KEYS.eventosGrade).filter(function (record) {
+                return semesterMatches(record, semester) && isUnmapped(record);
+            }),
+            protecoes: readRecords(KEYS.protecoesGrade).filter(function (record) {
+                return semesterMatches(record, semester) && isUnmapped(record);
+            })
+        };
     }
 
     function renderScheduleShortcut(entityType, record, assignments) {
@@ -1028,9 +805,7 @@
             fields: [
                 { name: 'nome', label: 'Nome da turma', required: true },
                 { name: 'curso_id', label: 'Curso', type: 'select', optionsFrom: 'cursos', optional: true },
-                { name: 'ano_letivo', label: 'Ano letivo', type: 'number', min: 2000, defaultValue: new Date().getFullYear() },
                 { name: 'periodo', label: 'Período/turno', type: 'select', optional: true, options: PERIODOS.map(function (period) { return [period, period]; }) },
-                { name: 'semestre_letivo', label: 'Semestre letivo', defaultValue: getSemester(), placeholder: 'AAAA/1' },
                 { name: 'status', label: 'Status', type: 'select', defaultValue: 'Ativa', options: [['Ativa', 'Ativa'], ['Inativa', 'Inativa']] }
             ],
             columns: [
@@ -1052,7 +827,6 @@
             fields: [
                 { name: 'nome', label: 'Nome do grupo', required: true, placeholder: 'Ex.: Grupo 1º Ano' },
                 { name: 'descricao', label: 'Descrição', placeholder: 'Descreva o objetivo deste grupo' },
-                { name: 'semestre_letivo', label: 'Semestre letivo', defaultValue: getSemester(), placeholder: 'AAAA/1' },
                 { name: 'turma_ids', label: 'Turmas do grupo', type: 'multi-check', optionsFrom: 'turmas', includeSemester: true, help: 'Marque todas as turmas que pertencem a este grupo.' }
             ],
             columns: [
@@ -1084,7 +858,6 @@
             fields: [
                 { name: 'professor_id', label: 'Professor', type: 'select', optionsFrom: 'professores', includeIngress: true, required: true },
                 { name: 'disciplina_id', label: 'Disciplina', type: 'select', optionsFrom: 'disciplinas', includeCourse: true, required: true },
-                { name: 'semestre_letivo', label: 'Semestre letivo', defaultValue: getSemester(), placeholder: 'AAAA/1' },
                 { name: 'grupo_ids', label: 'Grupos de turmas (opcional)', type: 'multi-check', optionsFrom: 'grupos', help: 'Se marcar grupos, este professor será considerado apenas nas turmas deles. Sem grupo, o vínculo continua geral.' },
                 { name: 'prioridade', label: 'Prioridade na grade', type: 'select', defaultValue: 'Não', options: [['Sim', 'Sim'], ['Não', 'Não']], help: 'Prioriza uma dupla consecutiva; no máximo duas aulas, nunca três no mesmo dia.' }
             ],
@@ -1120,8 +893,7 @@
                 { name: 'dia_semana', label: 'Dia', type: 'select', required: true, options: DAYS.map(function (day) { return [day, day]; }) },
                 { name: 'tipo', label: 'Registro', type: 'select', defaultValue: 'indisponibilidade', options: [['indisponibilidade', 'Indisponibilidade'], ['prd', 'PRD · dia todo sem aulas']] },
                 { name: 'horario_id', label: 'Horário (vazio = dia todo)', type: 'select', optionsFrom: 'horarios', optional: true },
-                { name: 'disponivel', label: 'Situação', type: 'select', defaultValue: '0', options: [['0', 'Indisponível'], ['1', 'Disponível']] },
-                { name: 'semestre_letivo', label: 'Semestre letivo', defaultValue: getSemester(), placeholder: 'AAAA/1' }
+                { name: 'disponivel', label: 'Situação', type: 'select', defaultValue: '0', options: [['0', 'Indisponível'], ['1', 'Disponível']] }
             ],
             columns: [
                 ['professor_id', 'Professor', function (id) { return h(nameById(KEYS.professores, id)); }],
@@ -1202,8 +974,7 @@
             fields: [
                 { name: 'turma_id', label: 'Turma', type: 'select', optionsFrom: 'turmas', required: true },
                 { name: 'disciplina_id', label: 'Disciplina', type: 'select', optionsFrom: 'disciplinas', required: true },
-                { name: 'aulas_semanais', label: 'Aulas por semana', type: 'number', min: 1, required: true, defaultValue: 1 },
-                { name: 'semestre_letivo', label: 'Semestre letivo', defaultValue: getSemester(), placeholder: 'AAAA/1' }
+                { name: 'aulas_semanais', label: 'Aulas por semana', type: 'number', min: 1, required: true, defaultValue: 1 }
             ],
             columns: [
                 ['turma_id', 'Turma', function (id) { return h(nameById(KEYS.turmas, id)); }],
@@ -1699,13 +1470,11 @@
         const density = getDensityMode();
         const cursorMode = getCursorMode();
         const semesterControl = '<section class="settings-section"><div class="settings-section-heading"><span class="settings-section-icon"><i class="bi bi-calendar2-week" aria-hidden="true"></i></span>' +
-            '<div><h2>Semestre letivo</h2><p>Defina o período ativo usado pelos cadastros e pela Grade oficial.</p></div></div>' +
-            '<div class="settings-control"><div><h3>Semestre ativo</h3><p>Semestre atual: <strong>' + h(getSemester()) + '</strong>. Use o formato AAAA/1 ou AAAA/2.</p></div>' +
+            '<div><h2>Semestre letivo</h2><p>Defina o período ativo para os cadastros e a Grade oficial.</p></div></div>' +
+            '<div class="settings-control"><div><h3>Semestre ativo</h3><p>Ao trocar, os registros existentes serão reetiquetados e as turmas terão o ano/semestre atualizados. Exporte um backup antes; use backups para consultar períodos anteriores.</p></div>' +
             '<form id="semester-form" class="d-flex flex-wrap align-items-end gap-2"><div><label class="form-label mb-1" for="semester-input">Semestre</label>' +
             '<input id="semester-input" class="form-control" value="' + h(getSemester()) + '" pattern="\\d{4}/[12]" placeholder="AAAA/1" required></div>' +
-            '<button class="btn btn-primary" type="submit">Aplicar</button>' +
-            '<button class="btn btn-outline-secondary" type="button" data-action="open-semester-copy" data-target-semester="' +
-            h(getSemester()) + '"><i class="bi bi-copy me-1"></i>Copiar dados de outro semestre</button></form></div></section>';
+            '<button class="btn btn-primary" type="submit">Aplicar semestre</button></form></div></section>';
         const swatches = THEME_COLORS.map(function (theme) {
             return '<button class="theme-swatch' + (selectedColor === theme.value ? ' is-selected' : '') +
                 '" type="button" data-action="select-theme" data-color="' + theme.value + '" aria-label="' + h(theme.label) +
@@ -1713,7 +1482,7 @@
                 '" style="--swatch-color:' + theme.value + '"></button>';
         }).join('');
         return pageHeader('Configurações', 'bi-gear', 'Gerencie o semestre letivo e personalize a aparência e a navegação.') +
-            semesterControl + renderSemesterCopyDialog() +
+            semesterControl +
             '<section class="settings-section"><div class="settings-section-heading"><span class="settings-section-icon"><i class="bi bi-palette" aria-hidden="true"></i></span>' +
             '<div><h2>Aparência e navegação</h2><p>Suas preferências são salvas apenas neste navegador.</p></div></div>' +
             '<div class="settings-control"><div><h3>Cor do sistema</h3><p>Escolha uma cor para os destaques da interface ou selecione outra cor.</p></div>' +
@@ -2098,14 +1867,12 @@
                 status: importStatus(fields.status, 'Ativa', 'Inativa')
             };
         }
-        const year = importInteger(fields.ano_letivo, 'Ano letivo', new Date().getFullYear(), 2000);
-        const semester = fields.semestre_letivo || getSemester();
-        if (!/^\d{4}\/[12]$/.test(semester)) throw new Error('Semestre letivo inválido. Use o formato AAAA/1 ou AAAA/2.');
+        const semesterParts = getSemester().split('/');
         return {
             nome: name, curso_id: course ? Number(course.id) : null,
-            curso_nome: course ? course.nome : '', ano_letivo: year,
+            curso_nome: course ? course.nome : '', ano_letivo: Number(semesterParts[0]),
             periodo: fields.periodo ? importListValue(fields.periodo, 'Período/turno', PERIODOS) : '',
-            semestre_letivo: semester,
+            semestre_letivo: semesterParts[1],
             status: importStatus(fields.status, 'Ativa', 'Inativa')
         };
     }
@@ -2223,16 +1990,6 @@
         URL.revokeObjectURL(url);
     }
 
-    function getSemesterOptions(semester, radius) {
-        const parts = /^(\d{4})\/([12])$/.exec(semester);
-        if (!parts) throw new Error('O semestre atual não está em um formato válido.');
-        const currentIndex = Number(parts[1]) * 2 + Number(parts[2]) - 1;
-        return Array.from({ length: radius * 2 + 1 }, function (_, index) {
-            const semesterIndex = currentIndex + index - radius;
-            return Math.floor(semesterIndex / 2) + '/' + (semesterIndex % 2 + 1);
-        });
-    }
-
     async function downloadCatalogTemplate(route, format) {
         const schema = catalogImportSchemas[route];
         if (format !== 'xlsx') {
@@ -2273,14 +2030,9 @@
             const courses = readRecords(KEYS.cursos).map(function (course) { return String(course.nome || '').trim(); }).filter(Boolean);
             if (courses.length) validations.push({ column: 3, name: 'Cursos', values: courses });
             if (route === 'turmas') {
-                const currentYear = new Date().getFullYear();
-                validations.push(
-                    { column: 4, name: 'AnosLetivos', values: [currentYear - 1, currentYear, currentYear + 1] },
-                    { column: 5, name: 'Periodos', values: PERIODOS },
-                    { column: 6, name: 'SemestresLetivos', values: getSemesterOptions(getSemester(), 2) }
-                );
+                validations.push({ column: 4, name: 'Periodos', values: PERIODOS });
             }
-            validations.push({ column: route === 'disciplinas' ? 4 : 7, name: 'Status', values: ['Ativa', 'Inativa'] });
+            validations.push({ column: route === 'disciplinas' ? 4 : 5, name: 'Status', values: ['Ativa', 'Inativa'] });
         }
 
         validations.forEach(function (validation, index) {
@@ -2396,17 +2148,17 @@
                 }
                 const professorInput = values[fieldPositions[0]] || '';
                 const disciplineInput = values[fieldPositions[1]] || '';
-                const semester = values[fieldPositions[2]] || getSemester();
-                const groupInput = fieldPositions[3] == null ? '' : values[fieldPositions[3]] || '';
-                const priorityInput = fieldPositions[4] == null ? '' : values[fieldPositions[4]] || '';
-                const defaultPriority = fieldPositions[4] == null && oldRecord
+                const semester = getSemester();
+                const groupInput = fieldPositions[2] == null ? '' : values[fieldPositions[2]] || '';
+                const priorityInput = fieldPositions[3] == null ? '' : values[fieldPositions[3]] || '';
+                const defaultPriority = fieldPositions[3] == null && oldRecord
                     ? oldRecord.prioridade || 'Não'
                     : 'Não';
                 if (!professorInput) throw new Error('"Professor" é obrigatório.');
                 if (!disciplineInput) throw new Error('"Disciplina" é obrigatório.');
                 if (!/^\d{4}\/[12]$/.test(semester)) throw new Error('Semestre letivo inválido. Use o formato AAAA/1 ou AAAA/2.');
                 const priorityOption = priorityInput
-                    ? currentSpreadsheetOption(specs.vinculos.fields[4], priorityInput)
+                    ? currentSpreadsheetOption(specs.vinculos.fields[3], priorityInput)
                     : [defaultPriority, defaultPriority];
                 if (!priorityOption) throw new Error('"Prioridade na grade" deve ser Sim ou Não.');
                 const availableGroupIds = new Set(readRecords(KEYS.grupos).filter(function (group) {
@@ -2667,6 +2419,13 @@
                     }
                     record[field.name] = value;
                 });
+                if (route === 'turmas') {
+                    const semesterParts = getSemester().split('/');
+                    record.ano_letivo = Number(semesterParts[0]);
+                    record.semestre_letivo = semesterParts[1];
+                } else if (['grupos', 'demandas', 'vinculos', 'disponibilidade'].includes(route)) {
+                    record.semestre_letivo = getSemester();
+                }
                 if (route === 'grupos') {
                     record.nome = String(record.nome || '').trim();
                     if (!record.nome) throw new Error('"Nome do grupo" é obrigatório.');
@@ -2990,10 +2749,9 @@
         return '<section class="card mb-4 prd-planning"><div class="card-header d-flex justify-content-between align-items-center gap-2 flex-wrap"><div><strong>Plano de Trabalho Docente (PRD)</strong>' +
             '<div class="small text-muted fw-normal">Registre atividades de ensino, pesquisa e extensão em dias sem aulas; cada PRD bloqueia o dia inteiro na geração da grade.</div></div>' +
             '<span class="badge text-bg-primary">Prioridade</span></div><div class="card-body">' +
-            '<div class="row g-3 align-items-end mb-3"><div class="col-sm-4"><label class="form-label" for="availability-semester">Semestre</label>' +
-            '<input class="form-control" id="availability-semester" value="' + h(availabilitySemester) + '" pattern="\\d{4}/[12]" placeholder="AAAA/1"></div>' +
-            '<div class="col-sm-5"><label class="form-label" for="availability-course">Curso</label><select class="form-select" id="availability-course"><option value="">Selecione um curso</option>' +
-            courseOptions + '</select></div><div class="col-sm-3"><button type="button" class="btn btn-outline-primary w-100" data-action="availability-apply">Consultar</button></div></div>' +
+            '<div class="row g-3 align-items-end mb-3"><div class="col-sm-3"><span class="form-label d-block">Semestre ativo</span><strong>' +
+            h(getSemester()) + '</strong></div><div class="col-sm-9"><label class="form-label" for="availability-course">Curso</label><select class="form-select" id="availability-course"><option value="">Selecione um curso</option>' +
+            courseOptions + '</select></div></div>' +
             (availabilityCourseId && scope.course ? '<p class="small text-muted">Curso: <strong>' + h(scope.course.nome) + '</strong> · ' + scope.classes.length +
                 ' turma(s) · ' + scope.demands.length + ' disciplina(s) demandada(s) · ' + scope.teachers.filter(function (entry) { return entry.prdDays.length; }).length +
                 ' de ' + scope.teachers.length + ' professor(es) com PRD atribuído</p>' : '') +
@@ -3347,7 +3105,6 @@
         const semesterTools = ['grupos', 'demandas', 'vinculos', 'disponibilidade', 'eventos'].includes(route)
             ? renderSemesterTools()
             : '';
-        const semesterDialog = semesterTools ? renderSemesterCopyDialog(getSemester()) : '';
         return pageHeader(spec.title, spec.icon, descriptionFor(route), '', 'records') +
             semesterTools +
             availabilityPlanning +
@@ -3374,7 +3131,7 @@
                 spec.columns.map(function (column) { return '<th>' + h(column[1]) + '</th>'; }).join('') + '<th class="text-end">Ações</th></tr></thead><tbody>' +
                 (rows || '<tr><td colspan="' + emptyCols + '"><div class="empty-state"><i class="bi bi-inbox"></i>Nenhum registro. Use o formulário acima para começar.</div></td></tr>') +
                 (rows ? '<tr id="record-filter-empty" hidden><td colspan="' + emptyCols + '"><div class="empty-state"><i class="bi bi-funnel"></i>Nenhum registro encontrado com esses filtros.</div></td></tr>' : '') +
-                '</tbody></table></div>') + '</div>' + semesterDialog;
+                '</tbody></table></div>') + '</div>';
     }
 
     function getRecordFilterDefinitions(route) {
@@ -3403,9 +3160,7 @@
             turmas: [
                 { name: 'nome', label: 'Turma', type: 'text' },
                 { name: 'curso_id', label: 'Curso', type: 'select' },
-                { name: 'ano_letivo', label: 'Ano letivo', type: 'select' },
                 { name: 'periodo', label: 'Período/turno', type: 'select' },
-                { name: 'semestre_letivo', label: 'Semestre', type: 'select' },
                 { name: 'status', label: 'Status', type: 'select' }
             ],
             horarios: [
@@ -3417,21 +3172,18 @@
             vinculos: [
                 { name: 'professor_id', label: 'Professor', type: 'select' },
                 { name: 'disciplina_id', label: 'Disciplina', type: 'select' },
-                { name: 'curso_id', label: 'Curso', type: 'select' },
-                { name: 'semestre_letivo', label: 'Semestre', type: 'select' }
+                { name: 'curso_id', label: 'Curso', type: 'select' }
             ],
             disponibilidade: [
                 { name: 'professor_id', label: 'Professor', type: 'select' },
                 { name: 'dia_semana', label: 'Dia', type: 'select' },
                 { name: 'tipo', label: 'Registro', type: 'select' },
                 { name: 'horario_id', label: 'Horário', type: 'select' },
-                { name: 'disponivel', label: 'Situação', type: 'select' },
-                { name: 'semestre_letivo', label: 'Semestre', type: 'select' }
+                { name: 'disponivel', label: 'Situação', type: 'select' }
             ],
             demandas: [
                 { name: 'turma_id', label: 'Turma', type: 'select' },
                 { name: 'curso_id', label: 'Curso', type: 'select' },
-                { name: 'semestre_letivo', label: 'Semestre', type: 'select' },
                 { name: 'disciplina_id', label: 'Disciplina', type: 'select' },
                 { name: 'aulas_semanais', label: 'Aulas por semana', type: 'range' }
             ],
@@ -3604,8 +3356,6 @@
             disciplineOptions.map(function (option) { return '<option value="' + h(option[0]) + '">' + h(option[1]) + '</option>'; }).join('') +
             '</select></div><div class="col-md-4"><label class="form-label" for="bulk-demand-lessons">Aulas por semana *</label>' +
             '<input class="form-control" id="bulk-demand-lessons" name="aulas_semanais" type="number" min="1" step="1" value="1" required></div>' +
-            '<div class="col-md-4"><label class="form-label" for="bulk-demand-semester">Semestre letivo</label>' +
-            '<input class="form-control" id="bulk-demand-semester" name="semestre_letivo" value="' + h(getSemester()) + '" placeholder="AAAA/1"></div>' +
             '<div class="col-12"><button class="btn btn-primary" type="submit"><i class="bi bi-plus-square me-1"></i>Gerar demandas para as turmas</button></div>' +
             '</div></form></div></div>';
     }
@@ -3614,7 +3364,7 @@
         const turmaIds = Array.from(form.querySelectorAll('input[name="turma_ids"]:checked')).map(function (input) { return Number(input.value); });
         const disciplinaId = Number(form.elements.namedItem('disciplina_id').value || 0);
         const aulasSemanais = Number(form.elements.namedItem('aulas_semanais').value || 0);
-        const semestre = String(form.elements.namedItem('semestre_letivo').value || '').trim();
+        const semestre = getSemester();
         if (!turmaIds.length) throw new Error('Selecione pelo menos uma turma.');
         if (!disciplinaId || !findById(KEYS.disciplinas, disciplinaId)) throw new Error('Selecione uma disciplina válida.');
         if (!Number.isInteger(aulasSemanais) || aulasSemanais < 1) throw new Error('Informe ao menos uma aula por semana.');
@@ -4730,12 +4480,20 @@
         const previous = document.getElementById('generation-summary');
         if (previous) previous.remove();
         const pending = Array.isArray(report.falhas) ? report.falhas : [];
+        const causes = new Map();
+        pending.forEach(function (item) {
+            const reason = String(item.motivo || 'O gerador não informou uma causa específica.');
+            causes.set(reason, (causes.get(reason) || 0) + Math.max(0, Number(item.pendentes) || 0));
+        });
+        const causeDetails = Array.from(causes.entries()).map(function (entry) {
+            return '<li><strong>' + h(entry[1]) + '</strong> aula(s): ' + h(entry[0]) + '</li>';
+        }).join('');
         const locations = pending.slice(0, 5).map(function (item) {
             return '<li><strong>' + h(item.turma_nome || 'Turma') + '</strong> · ' +
                 h(item.disciplina_nome || 'Disciplina') + ': faltaram ' + h(item.pendentes || 0) + '</li>';
         }).join('');
         const extra = pending.length > 5
-            ? '<li class="text-muted">e mais ' + (pending.length - 5) + ' pendência(s)</li>'
+            ? '<li class="text-muted">e mais ' + (pending.length - 5) + ' combinação(ões) de turma e disciplina</li>'
             : '';
         const complete = Number(report.totalPendentes || 0) === 0;
         const summary = document.createElement('section');
@@ -4745,19 +4503,25 @@
         summary.setAttribute('aria-live', 'polite');
         summary.innerHTML = '<div class="d-flex align-items-start gap-2"><i class="bi ' +
             (complete ? 'bi-check-circle-fill' : 'bi-exclamation-circle-fill') +
-            ' generation-summary-icon" aria-hidden="true"></i><div class="flex-grow-1"><strong>' +
-            (complete ? 'Geração completa' : 'Resumo da geração') + '</strong><div class="generation-summary-metrics">' +
+            ' generation-summary-icon" aria-hidden="true"></i><div class="flex-grow-1"><div class="d-flex justify-content-between align-items-start gap-2"><strong>' +
+            (complete ? 'Geração completa' : 'Geração incompleta') +
+            '</strong><button class="btn-close" type="button" data-action="dismiss-generation-summary" aria-label="Fechar resumo da geração"></button></div><div class="generation-summary-metrics">' +
             '<span><b>' + h(report.totalPrevistas || 0) + '</b> previstas</span><span><b>' +
             h(report.totalAtendidas || 0) + '</b> preenchidas</span><span><b>' +
             h(report.totalPendentes || 0) + '</b> faltantes</span></div>' +
-            (locations ? '<div class="generation-summary-label">Pendências por turma e disciplina</div><ul>' + locations + extra + '</ul>' :
-                '<div class="generation-summary-label">Todas as aulas previstas foram alocadas.</div>') +
+            (causeDetails ? '<div class="generation-summary-label">Por que faltaram aulas</div><ul>' + causeDetails + '</ul>' : '') +
+            (locations ? '<div class="generation-summary-label">Exemplos por turma e disciplina</div><ul>' + locations + extra + '</ul>' :
+                '<div class="generation-summary-label">' +
+                (complete ? 'Todas as aulas previstas foram alocadas.' : 'O QDP não retornou detalhes das aulas pendentes.') +
+                '</div>') +
             '</div></div>';
         document.body.appendChild(summary);
-        generationSummaryTimer = window.setTimeout(function () {
-            summary.classList.add('is-leaving');
-            generationSummaryTimer = window.setTimeout(function () { summary.remove(); }, 300);
-        }, 6700);
+        if (complete) {
+            generationSummaryTimer = window.setTimeout(function () {
+                summary.classList.add('is-leaving');
+                generationSummaryTimer = window.setTimeout(function () { summary.remove(); }, 300);
+            }, 6700);
+        }
     }
 
     function showQdpProcessing() {
@@ -4839,6 +4603,40 @@
         if (qdpGenerationInProgress) return;
         if (typeof QDPEngine !== 'function') throw new Error('O mecanismo QDP não foi carregado. Atualize a página e tente novamente.');
         const semester = getSemester();
+        const unmappedReferences = getUnmappedClassReferences(semester);
+        const unmappedCount = Object.values(unmappedReferences).reduce(function (total, records) {
+            return total + records.length;
+        }, 0);
+        if (unmappedCount) {
+            const activeClassIds = new Set(activeRecords(KEYS.turmas, ['ativa', 'ativo']).map(function (turma) {
+                return String(turma.id);
+            }));
+            const classIds = Array.from(new Set(Object.keys(unmappedReferences).reduce(function (ids, key) {
+                unmappedReferences[key].forEach(function (record) {
+                    if (key === 'grupos') {
+                        (Array.isArray(record.turma_ids) ? record.turma_ids : []).forEach(function (id) {
+                            if (!activeClassIds.has(String(id))) ids.push(String(id));
+                        });
+                    } else {
+                        ids.push(String(record.turma_id));
+                    }
+                });
+                return ids;
+            }, [])));
+            const examples = classIds.slice(0, 4).map(function (id) {
+                return nameById(KEYS.turmas, id, 'Turma #' + id);
+            }).join(', ');
+            const details = [
+                unmappedReferences.demandas.length ? unmappedReferences.demandas.length + ' demanda(s)' : '',
+                unmappedReferences.grupos.length ? unmappedReferences.grupos.length + ' grupo(s)' : '',
+                unmappedReferences.eventos.length ? unmappedReferences.eventos.length + ' evento(s)' : '',
+                unmappedReferences.protecoes.length ? unmappedReferences.protecoes.length + ' proteção(ões)' : ''
+            ].filter(Boolean).join(', ');
+            throw new Error('A geração foi interrompida: há ' + details + ' de ' + semester +
+                ' associados a ' + classIds.length + ' turma(s) inativa(s) ou removida(s)' +
+                (examples ? ' (ex.: ' + examples + ')' : '') +
+                '. Edite esses registros para associá-los a turmas ativas ou reative as turmas corretas.');
+        }
         const state = readSimulation(semester);
         const manualInjections = state.assignments.filter(isPreGenerationInjection);
         const config = getQdpConfig();
@@ -5177,8 +4975,7 @@
             semesterControls + pdfExportControls + '</div></div></div>' +
             '<div class="card mb-3"><div class="card-body grade-filter-grid">' + courseFilter + turmaFilter + disciplineFilter + teacherFilter + protectionFilter + completionFilter + legend + '</div></div>' +
             scheduleView + (!editable ? renderPreGenerationInjectionDialog() + renderSlotProtectionDialog() +
-                renderSortApplyDialog(sortDefinitions, semester, hasNonInjectionAssignments(assignments)) +
-                renderSemesterCopyDialog() : '') +
+                renderSortApplyDialog(sortDefinitions, semester, hasNonInjectionAssignments(assignments)) : '') +
             (editable ? renderLaboratoryPendingPanel(laboratorySession) : '') +
             declarationControls + substitutionPanel + workload + manual +
             '<p class="small text-muted mt-3"><i class="bi bi-info-circle me-1"></i>' + (editable
@@ -6715,7 +6512,9 @@
                     previstas: demand.aulas_semanais,
                     atendidas: attended,
                     pendentes: pending,
-                    motivo: 'Pendência após a geração e os ajustes manuais.',
+                    motivo: previousFailure && previousFailure.motivo
+                        ? previousFailure.motivo
+                        : 'Pendência após a geração e os ajustes manuais.',
                     professores: previousFailure && Array.isArray(previousFailure.professores)
                         ? previousFailure.professores
                         : []
@@ -7077,127 +6876,10 @@
             throw new Error('Não foi possível restaurar o backup. Verifique o espaço disponível no navegador. ' + error.message);
         }
         semesterMigrationComplete = false;
+        availabilitySemester = getSemester();
         editing = null;
         render();
         notify(Object.keys(values).length + ' chave(s) restaurada(s) neste navegador.', 'success');
-    }
-
-    function deleteSemesterData(semester) {
-        const selectedSemester = String(semester || '').trim();
-        if (!/^\d{4}\/[12]$/.test(selectedSemester)) {
-            throw new Error('Selecione um semestre válido para excluir.');
-        }
-        if (selectedSemester === getSemester()) {
-            throw new Error('O semestre ativo não pode ser excluído. Selecione outro semestre antes.');
-        }
-        if (!getStoredSemesters().includes(selectedSemester)) {
-            throw new Error('O semestre selecionado não foi encontrado.');
-        }
-        if (!window.confirm(
-            'Excluir o semestre ' + selectedSemester + ' e todos os seus grupos, demandas, vínculos, PRDs/disponibilidades, eventos aplicados, peculiaridades, substituições e aulas da grade? ' +
-            'Cursos, professores, disciplinas, turmas, horários e definições de eventos e sorts serão mantidos. Esta ação não pode ser desfeita sem um backup.'
-        )) return false;
-
-        const scopedModules = [
-            [KEYS.grupos, 'Grupos'],
-            [KEYS.demandas, 'TurmaDisciplina'],
-            [KEYS.vinculos, 'ProfessorDisciplina'],
-            [KEYS.disponibilidade, 'ProfessorDisponibilidade'],
-            [KEYS.eventosGrade, 'EventosGrade'],
-            [KEYS.protecoesGrade, 'ProtecoesGrade'],
-            [KEYS.substituicoes, 'SubstituicoesDocentes']
-        ];
-        const simulationKey = 'owltime_simulacao_painel_' + selectedSemester;
-        const laboratoryStorageKey = laboratoryKey(selectedSemester);
-        const previousValues = {};
-        scopedModules.forEach(function (item) { previousValues[item[0]] = localStorage.getItem(item[0]); });
-        previousValues[simulationKey] = localStorage.getItem(simulationKey);
-        previousValues[laboratoryStorageKey] = localStorage.getItem(laboratoryStorageKey);
-        try {
-            scopedModules.forEach(function (item) {
-                const remaining = readRecords(item[0]).filter(function (record) {
-                    return !semesterMatches(record, selectedSemester);
-                });
-                saveRecords(item[0], remaining, item[1]);
-            });
-            localStorage.removeItem(simulationKey);
-            localStorage.removeItem(laboratoryStorageKey);
-        } catch (error) {
-            Object.keys(previousValues).forEach(function (key) {
-                try {
-                    if (previousValues[key] === null) localStorage.removeItem(key);
-                    else localStorage.setItem(key, previousValues[key]);
-                } catch (rollbackError) {
-                    console.error('Falha ao restaurar dados durante exclusão do semestre:', key, rollbackError);
-                }
-            });
-            throw new Error('Não foi possível concluir a exclusão do semestre; os dados foram restaurados quando possível. ' + error.message);
-        }
-        return true;
-    }
-
-    function renderSemesterDashboard() {
-        const scopedKeys = [
-            KEYS.grupos, KEYS.demandas, KEYS.vinculos, KEYS.disponibilidade,
-            KEYS.eventosGrade, KEYS.protecoesGrade, KEYS.substituicoes
-        ];
-        const recordsByKey = {};
-        const semesters = new Set([getSemester()]);
-        scopedKeys.forEach(function (key) {
-            recordsByKey[key] = readRecords(key);
-            recordsByKey[key].forEach(function (record) {
-                semesters.add(semesterOf(record));
-            });
-        });
-        const simulationPrefix = 'owltime_simulacao_painel_';
-        for (let index = 0; index < localStorage.length; index += 1) {
-            const key = localStorage.key(index) || '';
-            const match = new RegExp('^(?:' + simulationPrefix + '|owltime_laboratorio_)(\\d{4}/[12])$').exec(key);
-            if (match) semesters.add(match[1]);
-        }
-        const cards = Array.from(semesters).sort(function (a, b) { return b.localeCompare(a); }).map(function (semester) {
-            const count = function (key) {
-                return recordsByKey[key].filter(function (record) {
-                    return semesterMatches(record, semester);
-                }).length;
-            };
-            const dataBytes = scopedKeys.reduce(function (total, key) {
-                const records = recordsByKey[key].filter(function (record) {
-                    return semesterMatches(record, semester);
-                });
-                return total + (records.length ? new Blob([JSON.stringify(records)]).size : 0);
-            }, 0) + (localStorage.getItem(simulationKey(semester))
-                ? new Blob([localStorage.getItem(simulationKey(semester))]).size
-                : 0) + (localStorage.getItem(laboratoryKey(semester))
-                    ? new Blob([localStorage.getItem(laboratoryKey(semester))]).size
-                    : 0);
-            const lessons = readSimulation(semester).assignments || [];
-            const active = semester === getSemester();
-            return '<div class="col-md-6 col-xl-4"><article class="card h-100"><div class="card-header d-flex justify-content-between align-items-center gap-2">' +
-                '<strong>' + h(semester) + '</strong>' + (active ? '<span class="badge text-bg-primary">Ativo</span>' : '') + '</div>' +
-                '<div class="card-body"><div class="row row-cols-2 g-2 small">' +
-                '<div><strong>' + count(KEYS.grupos) + '</strong><span class="d-block text-muted">grupos</span></div>' +
-                '<div><strong>' + count(KEYS.demandas) + '</strong><span class="d-block text-muted">demandas</span></div>' +
-                '<div><strong>' + count(KEYS.vinculos) + '</strong><span class="d-block text-muted">vínculos</span></div>' +
-                '<div><strong>' + count(KEYS.disponibilidade) + '</strong><span class="d-block text-muted">PRD/disponibilidades</span></div>' +
-                '<div><strong>' + count(KEYS.eventosGrade) + '</strong><span class="d-block text-muted">marcações de eventos</span></div>' +
-                '<div><strong>' + count(KEYS.protecoesGrade) + '</strong><span class="d-block text-muted">peculiaridades</span></div>' +
-                '<div><strong>' + count(KEYS.substituicoes) + '</strong><span class="d-block text-muted">substituições</span></div>' +
-                '<div><strong>' + lessons.length + '</strong><span class="d-block text-muted">aulas na grade</span></div>' +
-                '<div class="col-12 border-top pt-2"><strong>' + formatSemesterDataSize(dataBytes) +
-                '</strong><span class="d-block text-muted">tamanho estimado dos dados</span></div>' +
-                '</div><div class="d-flex flex-wrap gap-2 mt-3"><button class="btn btn-sm ' + (active ? 'btn-outline-secondary' : 'btn-outline-primary') +
-                '" type="button" data-action="select-semester-dashboard" data-semester="' + h(semester) + '"' +
-                (active ? ' disabled' : '') + '>' + (active ? 'Semestre atual' : 'Abrir semestre') + '</button>' +
-                (active ? '' : '<button class="btn btn-sm btn-outline-danger" type="button" data-action="delete-semester" data-semester="' +
-                    h(semester) + '">Excluir semestre</button>') + '</div></div></article></div>';
-        }).join('');
-        return '<section class="mb-4"><div class="d-flex justify-content-between align-items-end gap-2 flex-wrap mb-2">' +
-            '<div><h2 class="h5 mb-1">Semestres e seus dados</h2><p class="small text-muted mb-0">Resumo dos cadastros, da grade e do tamanho estimado dos dados em cada período.</p></div>' +
-            '<button class="btn btn-sm btn-outline-primary" type="button" data-action="open-semester-copy" data-target-semester="' +
-            h(getSemester()) + '"><i class="bi bi-copy me-1"></i>Copiar dados de outro semestre</button></div>' +
-            '<div class="row g-3">' + (cards || '<div class="col-12"><div class="empty-state">Nenhum semestre com dados.</div></div>') +
-            '</div></section>';
     }
 
     function renderStorage() {
@@ -7229,7 +6911,6 @@
         }).join('');
         return pageHeader('Armazenamento e backup', 'bi-hdd-stack', 'Inspecione e proteja os registros locais. O conteúdo não é enviado para o site.') +
             '<div class="alert local-callout"><strong>Importante:</strong> o localStorage é específico deste navegador e dispositivo. Limpar os dados do navegador pode apagá-los permanentemente; mantenha cópias exportadas.</div>' +
-            renderSemesterDashboard() +
             '<div class="d-flex flex-wrap gap-2 mb-3 no-print"><button class="btn btn-primary" type="button" data-action="export-backup"><i class="bi bi-download me-1"></i>Exportar backup</button>' +
             '<button class="btn btn-outline-primary" type="button" data-action="pick-backup"><i class="bi bi-upload me-1"></i>Importar backup</button>' +
             '<button class="btn btn-outline-warning" type="button" data-action="delete-selected-storage">Excluir selecionadas</button>' +
@@ -7240,18 +6921,12 @@
             '<button class="btn btn-sm btn-outline-secondary no-print" type="button" data-action="toggle-storage-checks">Selecionar tudo</button></div></div>' +
             renderDataSectionContent('local-storage-keys', '<div class="table-responsive"><table class="table table-hover align-middle mb-0"><thead><tr><th></th><th>Chave</th><th>Módulo</th><th class="text-end">Tamanho</th><th></th></tr></thead><tbody>' +
                 (rows || '<tr><td colspan="5"><div class="empty-state"><i class="bi bi-hdd"></i>Nenhum dado Owltime salvo neste navegador.</div></td></tr>') +
-                '</tbody></table></div>') + '</div>' + renderSemesterCopyDialog();
+                '</tbody></table></div>') + '</div>';
     }
 
     function formatBytes(bytes) {
         if (!bytes) return '0 B';
         if (bytes < 1024) return bytes + ' B';
-        if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
-        return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
-    }
-
-    function formatSemesterDataSize(bytes) {
-        if (!bytes) return '0 KB';
         if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
         return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
     }
@@ -7617,8 +7292,8 @@
             renderSemesterTools() + '</div>' +
             '<div class="report-print-header"><span>OWLTIME · GESTÃO ESCOLAR</span><h1>Relatório de aulas por turma</h1><p>Semestre ' + h(semester) +
             ' · Emitido em ' + h(new Date().toLocaleDateString('pt-BR')) + '</p></div>' +
-            '<div class="card mb-3 no-print"><div class="card-body d-flex flex-wrap align-items-end gap-3"><div><label class="form-label" for="report-semester">Semestre</label><input class="form-control" id="report-semester" value="' + h(semester) + '" pattern="\\d{4}/[12]" placeholder="AAAA/1"></div>' +
-            '<button class="btn btn-outline-primary" type="button" data-action="report-apply">Aplicar</button><button class="btn btn-danger" type="button" data-action="print"><i class="bi bi-file-earmark-pdf me-1"></i>Gerar PDF</button>' +
+            '<div class="card mb-3 no-print"><div class="card-body d-flex flex-wrap align-items-end gap-3">' +
+            '<button class="btn btn-danger" type="button" data-action="print"><i class="bi bi-file-earmark-pdf me-1"></i>Gerar PDF</button>' +
             '<button class="btn btn-outline-success" type="button" data-action="export-csv">Exportar grade CSV</button></div></div>' +
             '<div class="card mb-3 no-print"><div class="card-header d-flex align-items-center gap-2"><i class="bi bi-funnel"></i>Filtros dos relatórios</div><div class="card-body"><div class="row g-3 align-items-end">' +
             '<div class="col-md-6 col-xl-4"><label class="form-label" for="report-search">Buscar por professor, turma ou disciplina</label><input class="form-control" id="report-search" type="search" value="' + h(reportSearchQuery) + '" placeholder="Digite um nome"></div>' +
@@ -7646,7 +7321,7 @@
             renderDataSectionToggle('report-class-summaries', 'Mostrar turmas', 'Recolher turmas') + '</div>' +
             renderDataSectionContent('report-class-summaries',
                 classSummaries || '<div class="empty-state"><i class="bi bi-journal-x"></i>Nenhuma turma ou demanda corresponde aos filtros selecionados.</div>',
-                'report-class-items') + '</section>' + renderSemesterCopyDialog();
+                'report-class-items') + '</section>';
     }
 
     function tutorialVideoDetails(link) {
@@ -7790,11 +7465,11 @@
             {
                 icon: 'bi-calendar2-range',
                 title: 'Organize o semestre',
-                description: 'Na Grade oficial, escolha o período letivo em que você vai trabalhar.',
+                description: 'Em Configurações, defina o semestre que será usado pelos cadastros e pela Grade oficial.',
                 items: [
-                    'Inicie o semestre sem copiar dados ou escolha qualquer semestre disponível como origem.',
-                    'Selecione quais grupos, demandas, vínculos e PRDs/disponibilidades deseja reaproveitar.',
-                    'A cópia cria registros no novo período e mantém o semestre de origem intacto.'
+                    'Exporte um backup antes de mudar o período.',
+                    'Em Configurações, informe o novo semestre. Os registros existentes e as turmas serão reetiquetados sem alterar seus IDs.',
+                    'Para consultar um período passado, importe o backup correspondente em Armazenamento e backup.'
                 ]
             },
             {
@@ -8013,9 +7688,6 @@
             return String(item.id) === String(button.dataset.recordId || '');
         });
         if (!record) throw new Error('Este registro não está mais disponível. Atualize a busca e tente novamente.');
-        if (['grupos', 'vinculos', 'disponibilidade', 'eventos', 'demandas'].includes(route) && record.semestre_letivo) {
-            availabilitySemester = setSemester(record.semestre_letivo);
-        }
         globalSearchTarget = { route: route, id: String(record.id) };
         if (route === 'disponibilidade') availabilityCourseId = '';
         if (route === 'notas') collapsedDataSections['notes-board'] = false;
@@ -8166,6 +7838,13 @@
         const spec = specs[route];
         if (!spec) return;
         const values = collectForm(form, spec.fields);
+        if (route === 'turmas') {
+            const semesterParts = getSemester().split('/');
+            values.ano_letivo = Number(semesterParts[0]);
+            values.semestre_letivo = semesterParts[1];
+        } else if (['grupos', 'demandas', 'vinculos', 'disponibilidade'].includes(route)) {
+            values.semestre_letivo = getSemester();
+        }
         if (route === 'horarios' && values.hora_fim <= values.hora_inicio) throw new Error('O horário final precisa ser posterior ao horário inicial.');
         if (route === 'grupos') {
             if (!/^\d{4}\/[12]$/.test(String(values.semestre_letivo || ''))) {
@@ -9330,60 +9009,6 @@
         printWindow.document.close();
     }
 
-    function applySemesterFrom(inputId) {
-        const semester = String(document.getElementById(inputId).value || '').trim();
-        if (!/^\d{4}\/[12]$/.test(semester)) throw new Error('Informe o semestre no formato AAAA/1 ou AAAA/2.');
-        if (semester !== getSemester()) {
-            openSemesterCopyDialog(semester);
-            return;
-        }
-        applySemesterSelection(semester);
-        notify('Semestre ' + semester + ' selecionado.', 'success');
-    }
-
-    function submitSemesterCopy(form) {
-        const target = String(form.elements.namedItem('target_semester').value || '').trim();
-        const source = String(form.elements.namedItem('source_semester').value || '').trim();
-        if (!/^\d{4}\/[12]$/.test(target) ||
-            (source && (!/^\d{4}\/[12]$/.test(source) || source === target || !getStoredSemesters().includes(source)))) {
-            throw new Error('A origem ou o destino da cópia de semestre é inválido. Abra a janela novamente.');
-        }
-        const modules = Array.from(form.querySelectorAll('input[name="copy_module"]:checked')).map(function (input) {
-            return input.value;
-        });
-        if (!source && modules.length) {
-            throw new Error('Selecione um semestre de origem ou desmarque os módulos para continuar sem copiar.');
-        }
-        const copied = source ? copySemesterModules(source, target, modules) : {};
-        if (!source) setSemester(target);
-        const dialog = document.getElementById('semester-copy-dialog');
-        if (dialog && dialog.open) dialog.close();
-        availabilitySemester = target;
-        editing = null;
-        gradeEditingId = null;
-        teacherSubstitutionEditingId = '';
-        gradeFocusDay = '';
-        gradeFocusSlotId = '';
-        render();
-        const summary = [
-            copied.grupos ? copied.grupos + ' grupo(s)' : '',
-            copied.demandas ? copied.demandas + ' demanda(s)' : '',
-            copied.vinculos ? copied.vinculos + ' vínculo(s)' : '',
-            copied.disponibilidade ? copied.disponibilidade + ' registro(s) de PRD/disponibilidade' : '',
-            copied.eventos ? copied.eventos + ' marcação(ões) de evento' : ''
-        ].filter(Boolean);
-        const existingGroups = copied.gruposExistentes
-            ? ' ' + copied.gruposExistentes + ' grupo(s) equivalente(s) do destino foram reaproveitados.'
-            : '';
-        const skippedEvents = copied.eventosIgnorados
-            ? ' ' + copied.eventosIgnorados + ' marcação(ões) de evento foram ignoradas por conflito no destino.'
-            : '';
-        notify(summary.length
-            ? 'Semestre ' + target + ' selecionado. Copiados: ' + summary.join(', ') + '.' + existingGroups + skippedEvents
-            : 'Semestre ' + target + ' selecionado. Nenhum registro novo foi copiado; os registros existentes foram preservados.' + existingGroups + skippedEvents,
-            'success');
-    }
-
     function handleClick(event) {
         const selectedSideLink = event.target.closest('.side-link');
         if (selectedSideLink && getMenuMode() === 'hover' && event.detail > 0 &&
@@ -9518,19 +9143,6 @@
             } else if (action === 'toggle-report-teacher-ranking') {
                 reportTeacherRankingCollapsed = !reportTeacherRankingCollapsed;
                 render();
-            } else if (action === 'open-semester-copy') {
-                openSemesterCopyDialog(button.dataset.targetSemester || getSemester());
-            } else if (action === 'select-semester-dashboard') {
-                openSemesterCopyDialog(button.dataset.semester || '');
-            } else if (action === 'delete-semester') {
-                const semester = button.dataset.semester || '';
-                if (deleteSemesterData(semester)) {
-                    render();
-                    notify('Semestre ' + semester + ' e seus dados associados foram excluídos. Os catálogos globais foram mantidos.', 'success');
-                }
-            } else if (action === 'close-semester-copy') {
-                const dialog = document.getElementById('semester-copy-dialog');
-                if (dialog && dialog.open) dialog.close();
             } else if (action === 'open-sort-dialog') {
                 const dialog = document.getElementById('sort-apply-dialog');
                 if (!dialog) throw new Error('O formulário de Sort não está disponível.');
@@ -9679,17 +9291,6 @@
                     return String(note.id) === String(updated.id) ? updated : note;
                 }), specs.notas.module);
                 renderNotesAfterMutation();
-            } else if (action === 'availability-apply') {
-                const requestedSemester = String(document.getElementById('availability-semester').value || '').trim();
-                if (!/^\d{4}\/[12]$/.test(requestedSemester)) throw new Error('Informe o semestre no formato AAAA/1 ou AAAA/2.');
-                if (requestedSemester !== getSemester()) {
-                    openSemesterCopyDialog(requestedSemester);
-                    return;
-                }
-                availabilitySemester = setSemester(requestedSemester);
-                editing = null;
-                render();
-                notify('Consulta de disponibilidade atualizada para ' + availabilitySemester + '.', 'success');
             } else if (action === 'edit') {
                 const route = button.dataset.route || (window.location.hash.replace(/^#\/?/, '').split('/')[0] || '');
                 const record = findById(specs[route].key, button.dataset.id);
@@ -9709,6 +9310,12 @@
                 if (document.getElementById('notes-dialog').open) refreshNotesDialog();
                 else render();
             } else if (action === 'generate-grade') generateGrade();
+            else if (action === 'dismiss-generation-summary') {
+                window.clearTimeout(generationSummaryTimer);
+                generationSummaryTimer = 0;
+                const summary = document.getElementById('generation-summary');
+                if (summary) summary.remove();
+            }
             else if (action === 'apply-laboratory') applyLaboratory();
             else if (action === 'cancel-laboratory') cancelLaboratory();
             else if (action === 'laboratory-filter-class') {
@@ -9834,16 +9441,7 @@
                 reportMaximumLessons = '';
                 render();
             }
-            else if (action === 'report-apply') {
-                const requestedSemester = String(document.getElementById('report-semester').value || '').trim();
-                if (!/^\d{4}\/[12]$/.test(requestedSemester)) throw new Error('Informe o semestre no formato AAAA/1 ou AAAA/2.');
-                if (requestedSemester !== getSemester()) {
-                    openSemesterCopyDialog(requestedSemester);
-                    return;
-                }
-                setSemester(requestedSemester);
-                render();
-            } else if (action === 'export-csv') exportGradeCsv();
+            else if (action === 'export-csv') exportGradeCsv();
             else if (action === 'print-schedule-pdf') printSchedulePdf();
             else if (action === 'export-individual-schedule-csv') exportIndividualScheduleCsv();
             else if (action === 'download-individual-schedule-pdf') {
@@ -9939,9 +9537,6 @@
             } else if (form.id === 'sort-apply-form') {
                 event.preventDefault();
                 applySortFromForm(form);
-            } else if (form.id === 'semester-copy-form') {
-                event.preventDefault();
-                submitSemesterCopy(form);
             } else if (form.id === 'semester-form') {
                 event.preventDefault();
                 applySemesterFrom('semester-input');

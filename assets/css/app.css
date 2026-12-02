@@ -843,7 +843,7 @@ html[data-cursor-mode="classic"] .grade-entry.is-dragging {
 }
 .grade-filter { min-width: 0; }
 .grade-filter-grid .grade-legend-panel { grid-column: 1 / -1; }
-.generation-summary { position: fixed; z-index: 1100; top: 1rem; right: 1rem; width: min(440px, calc(100vw - 2rem)); padding: 1rem 1.1rem; border: 1px solid #f1d59b; border-radius: .85rem; color: #5c4715; background: #fffaf0; box-shadow: 0 12px 36px #172b4d2b; opacity: 1; transform: translateY(0); transition: opacity .3s ease, transform .3s ease; }
+.generation-summary { position: fixed; z-index: 1100; top: 1rem; right: 1rem; width: min(440px, calc(100vw - 2rem)); max-height: calc(100vh - 2rem); overflow-y: auto; padding: 1rem 1.1rem; border: 1px solid #f1d59b; border-radius: .85rem; color: #5c4715; background: #fffaf0; box-shadow: 0 12px 36px #172b4d2b; opacity: 1; transform: translateY(0); transition: opacity .3s ease, transform .3s ease; }
 .generation-summary.is-complete { border-color: #b7dfc2; color: #245c39; background: #f3fbf5; }
 .generation-summary.is-leaving { opacity: 0; transform: translateY(-8px); }
 .generation-summary-icon { margin-top: .1rem; font-size: 1.2rem; }
