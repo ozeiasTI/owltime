@@ -524,6 +524,34 @@
         }));
     }
 
+    function getGradeScheduleSlots(state) {
+        const regularSlots = readRecords(KEYS.horarios).filter(function (slot) {
+            return String(slot.tipo || 'Aula').toLowerCase() === 'aula';
+        });
+        const specialSlots = state && Array.isArray(state.specialSlots) ? state.specialSlots : [];
+        return regularSlots.concat(specialSlots.filter(function (slot) {
+            return String(slot.tipo || 'Aula').toLowerCase() === 'aula';
+        }).map(function (slot) {
+            return Object.assign({}, slot, { especial: true });
+        }));
+    }
+
+    function findGradeScheduleSlot(state, slotId) {
+        return getGradeScheduleSlots(state).find(function (slot) {
+            return String(slot.id) === String(slotId);
+        });
+    }
+
+    function timeRangesOverlap(startA, endA, startB, endB) {
+        return String(startA || '') < String(endB || '') &&
+            String(endA || '') > String(startB || '');
+    }
+
+    function isValidClockTime(value) {
+        const match = /^(\d{2}):(\d{2})$/.exec(String(value || ''));
+        return Boolean(match && Number(match[1]) < 24 && Number(match[2]) < 60);
+    }
+
     function statusBadge(value) {
         const active = ['ativo', 'ativa', 'sim', 'andamento'].includes(String(value || '').toLowerCase());
         const done = ['concluido', 'concluída', 'concluida'].includes(String(value || '').toLowerCase());
@@ -1518,6 +1546,15 @@
             '<div class="glossary-grid">' + renderGlossary() + '</div></section>';
     }
 
+    function disciplineCourseLabel(discipline) {
+        const course = discipline && discipline.curso_id
+            ? findById(KEYS.cursos, discipline.curso_id)
+            : null;
+        const courseName = course ? course.nome : discipline && discipline.curso_nome || '';
+        const disciplineName = discipline && discipline.nome || 'Disciplina';
+        return disciplineName + (courseName ? ' - ' + courseName : '');
+    }
+
     function fieldOptions(field) {
         if (field.options) return field.options;
         const key = KEYS[field.optionsFrom];
@@ -1533,10 +1570,7 @@
                 label += ' - ' + semesterOf(record);
             }
             if (field.includeCourse && field.optionsFrom === 'disciplinas') {
-                const course = record.curso_id
-                    ? nameById(KEYS.cursos, record.curso_id, record.curso_nome || '')
-                    : record.curso_nome || '';
-                if (course) label += ' - ' + course;
+                label = disciplineCourseLabel(record);
             }
             if (field.optionsFrom === 'grupos') {
                 const turmaNames = (Array.isArray(record.turma_ids) ? record.turma_ids : [])
@@ -3501,6 +3535,10 @@
     }
 
     function slotMatchesClassPeriod(turma, slot) {
+        if (slot && slot.especial) {
+            return !turma || (Array.isArray(slot.turma_ids) &&
+                slot.turma_ids.some(function (id) { return String(id) === String(turma.id); }));
+        }
         const period = normalizeCatalogValue(turma && turma.periodo);
         const turn = getScheduleTurn(slot);
         if (period === 'matutino' || period === 'manha') return turn === 'manha';
@@ -3584,7 +3622,7 @@
                 const dropTarget = canDrag
                     ? ' data-drop-class-id="' + h(turmaId) + '" data-drop-day="' + h(day) + '" data-drop-slot-id="' + h(slot.id) + '"'
                     : '';
-                const protectionTarget = allowProtection && turmaId
+                const protectionTarget = allowProtection && turmaId && !slot.especial
                     ? ' data-protection-class-id="' + h(turmaId) + '" data-protection-day="' + h(day) +
                     '" data-protection-slot-id="' + h(slot.id) + '" title="' +
                     (protection && protection.tipo_marcacao === 'sort'
@@ -3606,7 +3644,7 @@
                             String(item.horario_id) === String(slot.id);
                     })
                 );
-                const injectionTarget = allowInjection && turmaId && !blockedInjectionSlot
+                const injectionTarget = allowInjection && turmaId && !slot.especial && !blockedInjectionSlot
                     ? ' data-injection-class-id="' + h(turmaId) + '" data-injection-day="' + h(day) +
                     '" data-injection-slot-id="' + h(slot.id) + '"'
                     : '';
@@ -3622,11 +3660,11 @@
                         (allowProtection && protection.tipo_marcacao !== 'sort' ? ' · botão direito para alterar' : '') + '</small></div>'
                         : editable && turmaId
                             ? '<button class="grade-empty" type="button" data-action="select-slot" data-class-id="' + h(turmaId) + '" data-day="' + h(day) + '" data-slot-id="' + h(slot.id) + '" aria-label="Adicionar aula em ' + h(day) + ' às ' + h(slot.hora_inicio) + '"></button>'
-                            : allowInjection && turmaId && !blockedInjectionSlot
+                            : allowInjection && turmaId && !slot.especial && !blockedInjectionSlot
                                 ? '<span class="grade-empty grade-injection-hint" title="Clique para escolher uma aula e um professor">Clique para injetar aula</span>'
                                 : blockedInjectionSlot
                                     ? '<span class="grade-protection-hint">Ocupado ou protegido fora dos filtros</span>'
-                                    : allowProtection && turmaId
+                                    : allowProtection && turmaId && !slot.especial
                                         ? '<span class="grade-protection-hint">Botão direito para evento/peculiaridade</span>'
                                         : '<span class="text-muted">—</span>';
                     return '<td' + dropTarget + protectionTarget + injectionTarget + '>' + emptyContent + '</td>';
@@ -4791,12 +4829,46 @@
         showGenerationSummary(state.lastGenerationReport);
     }
 
+    function renderLaboratorySpecialSchedule(state, turmas) {
+        const specialSlots = Array.isArray(state.specialSlots) ? state.specialSlots : [];
+        const classOptions = turmas.map(function (turma) {
+            return '<label class="form-check"><input class="form-check-input" type="checkbox" name="turma_ids" value="' +
+                h(turma.id) + '"><span class="form-check-label">' + h(turma.nome || 'Turma') + '</span></label>';
+        }).join('');
+        const rows = specialSlots.slice().sort(function (a, b) {
+            return DAYS.indexOf(String(a.dia_semana)) - DAYS.indexOf(String(b.dia_semana)) ||
+                String(a.hora_inicio).localeCompare(String(b.hora_inicio));
+        }).map(function (slot) {
+            const classNames = (Array.isArray(slot.turma_ids) ? slot.turma_ids : []).map(function (id) {
+                return nameById(KEYS.turmas, id, '');
+            }).filter(Boolean);
+            return '<tr><td>' + h(slot.dia_semana || '—') + '</td><td>' + h(slot.hora_inicio || '—') +
+                '–' + h(slot.hora_fim || '—') + '</td><td>' + h(classNames.join(', ') || 'Nenhuma turma') +
+                '</td><td class="text-end"><button class="btn btn-sm btn-outline-danger" type="button" data-action="delete-laboratory-special-slot" data-slot-id="' +
+                h(slot.id) + '"><i class="bi bi-trash me-1" aria-hidden="true"></i>Excluir</button></td></tr>';
+        }).join('');
+        return '<section class="card mb-3 laboratory-special-schedule"><div class="card-header"><strong>Horários especiais do Laboratório</strong></div>' +
+            '<div class="card-body"><p class="small text-muted">Cadastre períodos exclusivos deste rascunho e associe-os às turmas. Eles não alteram os horários gerais; ao aplicar o Laboratório, os períodos e as aulas serão mantidos na Grade oficial.</p>' +
+            '<form id="laboratory-special-slot-form" class="row g-3 align-items-end">' +
+            '<div class="col-md-3"><label class="form-label" for="laboratory-special-day">Dia da semana</label><select class="form-select" name="dia_semana" id="laboratory-special-day" required>' +
+            DAYS.map(function (day) { return '<option value="' + h(day) + '">' + h(day) + '</option>'; }).join('') + '</select></div>' +
+            '<div class="col-md-2"><label class="form-label" for="laboratory-special-start">Início</label><input class="form-control" type="time" name="hora_inicio" id="laboratory-special-start" required></div>' +
+            '<div class="col-md-2"><label class="form-label" for="laboratory-special-end">Fim</label><input class="form-control" type="time" name="hora_fim" id="laboratory-special-end" required></div>' +
+            '<div class="col-md-5"><fieldset><legend class="form-label">Turmas</legend><div class="d-flex flex-wrap gap-2">' +
+            (classOptions || '<span class="text-muted small">Cadastre turmas ativas antes de criar horários especiais.</span>') + '</div></fieldset></div>' +
+            '<div class="col-12"><button class="btn btn-outline-primary" type="submit"' + (turmas.length ? '' : ' disabled') +
+            '><i class="bi bi-plus-circle me-1"></i>Adicionar horário especial</button></div></form>' +
+            (rows ? '<div class="table-responsive mt-4"><table class="table table-sm table-hover align-middle mb-0"><thead><tr><th>Dia</th><th>Horário</th><th>Turmas</th><th></th></tr></thead><tbody>' +
+                rows + '</tbody></table></div>' : '<div class="empty-state py-3"><i class="bi bi-calendar-plus"></i>Nenhum horário especial cadastrado neste rascunho.</div>') +
+            '</div></section>';
+    }
+
     function renderGrade(manualAdjustments) {
         const semester = getSemester();
         const state = readEditableSimulation(semester);
         const editable = Boolean(manualAdjustments);
         const turmas = activeRecords(KEYS.turmas, ['ativa', 'ativo']);
-        const slots = readRecords(KEYS.horarios).filter(function (slot) { return String(slot.tipo || 'Aula').toLowerCase() === 'aula'; });
+        const slots = getGradeScheduleSlots(state);
         const baseAssignments = state.assignments || [];
         const assignments = editable ? baseAssignments : getCurrentGradeAssignments(baseAssignments, semester);
         const protections = getGradeProtections(semester);
@@ -4982,6 +5054,7 @@
             '<h2 id="laboratory-guide-title" class="h6 mb-2"><i class="bi bi-info-circle me-1" aria-hidden="true"></i>Como usar o Laboratório</h2>' +
             '<ul class="mb-0">' +
             '<li><strong>Aulas:</strong> clique em uma aula para editar disciplina, professor, dia ou horário; use os controles da grade para adicionar ou remover aulas.</li>' +
+            '<li><strong>Horários especiais:</strong> no painel abaixo, cadastre dias e períodos exclusivos para turmas específicas, como aulas aos sábados. Eles permanecem separados dos horários gerais e são levados à Grade oficial ao aplicar o Laboratório.</li>' +
             '<li><strong>Disciplinas e demandas:</strong> ajuste o catálogo em <a href="#/disciplinas">Disciplinas</a>, as aulas semanais em <a href="#/demandas">Demandas das turmas</a> e os professores habilitados em <a href="#/vinculos">Vínculos</a>. Essas informações orientam a geração; alterações na demanda não mudam automaticamente as aulas já existentes.</li>' +
             '<li><strong>Eventos e peculiaridades:</strong> cadastre as definições em <a href="#/eventos">Eventos</a> ou <a href="#/peculiaridades">Peculiaridades</a>. Na Grade oficial, clique com o botão direito no período para abrir diretamente o formulário de marcação. O evento reserva o horário para as turmas do mesmo turno; a peculiaridade protege somente a turma escolhida. Faça essas marcações antes de gerar a grade.</li>' +
             '<li><strong>Sort:</strong> configure turmas, quantidade e consecutividade em <a href="#/sorts">Sort</a>; na Grade oficial, use <strong>Aplicar sort</strong> para sortear e reservar horários antes da geração. Para aplicar um sort, a grade oficial precisa estar sem aulas.</li>' +
@@ -5009,6 +5082,7 @@
             primaryGradeActions +
             '<div class="grade-secondary-controls d-flex flex-wrap justify-content-between align-items-end gap-3">' +
             semesterControls + pdfExportControls + '</div></div></div>' +
+            (editable ? renderLaboratorySpecialSchedule(state, turmas) : '') +
             '<div class="card mb-3"><div class="card-body grade-filter-grid">' + courseFilter + turmaFilter + disciplineFilter + teacherFilter + protectionFilter + completionFilter + legend + '</div></div>' +
             scheduleView + (!editable ? renderPreGenerationInjectionDialog() + renderSlotProtectionDialog() +
                 renderSortApplyDialog(sortDefinitions, semester, hasNonInjectionAssignments(assignments)) : '') +
@@ -5072,7 +5146,7 @@
             const blockedAssignments = Array.isArray(record.aulas_bloqueadas) ? record.aulas_bloqueadas : [];
             const isCampusExit = record.abrangencia === 'todas-aulas-professor';
             const blockedRows = blockedAssignments.map(function (item) {
-                const slot = findById(KEYS.horarios, item.horario_id);
+                const slot = findGradeScheduleSlot(readSimulation(semester), item.horario_id);
                 const period = slot ? slot.hora_inicio + '–' + slot.hora_fim : 'horário removido';
                 return '<li><strong>' + h(nameById(KEYS.turmas, item.turma_id, 'Turma')) + '</strong> · ' +
                     h(nameById(KEYS.disciplinas, item.disciplina_id, 'Disciplina')) + ' · ' +
@@ -5667,7 +5741,7 @@
             ? '<div class="assignment-demand-list">' + demandRows + '</div>'
             : '<div class="alert alert-warning py-2 mb-0">Esta turma ainda não tem demandas cadastradas. A aula poderá ser adicionada manualmente, mas não será comparada com uma carga prevista.</div>';
         const teacher = findById(KEYS.professores, professorId);
-        const slot = findById(KEYS.horarios, slotId);
+        const slot = findGradeScheduleSlot(state, slotId);
         let teacherSummary = '<div class="text-muted">Selecione um professor e período para consultar a disponibilidade e carga.</div>';
         if (teacher && slot) {
             const teacherAssignments = assignments.filter(function (item) { return String(item.professor_id) === String(professorId); });
@@ -5677,7 +5751,11 @@
             const dailyLoad = teacherAssignments.filter(function (item) { return item.dia_semana === day; }).length;
             const availability = getTeacherAvailability(professorId, day, slotId);
             const conflict = teacherAssignments.some(function (item) {
-                return String(item.dia_semana) === String(day) && String(item.horario_id) === String(slotId);
+                if (String(item.dia_semana) !== String(day)) return false;
+                const otherSlot = findGradeScheduleSlot(state, item.horario_id);
+                return timeRangesOverlap(slot.hora_inicio, slot.hora_fim,
+                    otherSlot ? otherSlot.hora_inicio : item.hora_inicio,
+                    otherSlot ? otherSlot.hora_fim : item.hora_fim);
             });
             teacherSummary = '<div class="assignment-teacher-status' + (availability.available === false || conflict ? ' is-warning' : availability.available === true ? ' is-available' : '') + '">' +
                 '<strong>' + h(availability.label) + '</strong>' + (conflict ? '<span>Já existe outra aula deste professor neste horário.</span>' : '') +
@@ -5992,7 +6070,11 @@
         const selectedDisciplineId = assignment ? assignment.disciplina_id : selectedDemand ? selectedDemand.disciplina_id : disciplines[0] && disciplines[0].id;
         const initialTeachers = getTeachersForDiscipline(selectedDisciplineId, assignment && assignment.professor_id);
         const selectedTeacherId = assignment ? assignment.professor_id : initialTeachers.length === 1 ? initialTeachers[0].id : '';
-        const slotOptions = slots.map(function (slot) {
+        const availableSlots = slots.filter(function (slot) {
+            return !slot.especial || (Array.isArray(slot.turma_ids) &&
+                slot.turma_ids.some(function (id) { return String(id) === String(turma.id); }));
+        });
+        const slotOptions = availableSlots.map(function (slot) {
             const selectedSlot = assignment ? String(assignment.horario_id) === String(slot.id) : targetSlotId ? String(targetSlotId) === String(slot.id) : selectedDay && slot.dia_semana === selectedDay;
             return '<option value="' + h(slot.id) + '" data-day="' + h(slot.dia_semana) + '"' + (selectedSlot ? ' selected' : '') + '>' +
                 h(slot.dia_semana + ' · ' + slot.hora_inicio + '–' + slot.hora_fim) + '</option>';
@@ -6011,7 +6093,7 @@
             DAYS.map(function (day) { return '<option value="' + h(day) + '"' + (selectedDay === day ? ' selected' : '') + '>' + h(day) + '</option>'; }).join('') + '</select></div>' +
             '<div class="col-md-3"><label class="form-label" for="manual-slot">Período</label><select class="form-select" name="horario_id" id="manual-slot" required>' +
             slotOptions + '</select></div><div class="col-md-3"><label class="form-label" for="manual-subject">Disciplina</label><select class="form-select" name="disciplina_id" id="manual-subject" required>' +
-            (disciplines.length ? disciplines.map(function (item) { return '<option value="' + h(item.id) + '"' + (String(selectedDisciplineId) === String(item.id) ? ' selected' : '') + '>' + h(item.nome) + '</option>'; }).join('') :
+            (disciplines.length ? disciplines.map(function (item) { return '<option value="' + h(item.id) + '"' + (String(selectedDisciplineId) === String(item.id) ? ' selected' : '') + '>' + h(disciplineCourseLabel(item)) + '</option>'; }).join('') :
                 '<option value="" selected disabled>Cadastre uma disciplina</option>') + '</select></div>' +
             '<div class="col-md-3" id="manual-teacher-field"><label class="form-label">Professor</label>' +
             renderManualTeacherField(selectedDisciplineId, selectedTeacherId, assignment && assignment.professor_id) + '</div></div>' +
@@ -6063,6 +6145,8 @@
                 !Array.isArray(parsed.state.assignments) || typeof parsed.officialSignature !== 'string') {
                 throw new Error('O rascunho do Laboratório não tem o formato esperado. Cancele-o para iniciar outro.');
             }
+            if (!Array.isArray(parsed.originalState.specialSlots)) parsed.originalState.specialSlots = [];
+            if (!Array.isArray(parsed.state.specialSlots)) parsed.state.specialSlots = [];
             return parsed;
         }
         const officialState = readSimulation(semester);
@@ -6166,7 +6250,10 @@
         const teacherById = new Map(readRecords(KEYS.professores).map(function (teacher) {
             return [String(teacher.id), teacher];
         }));
-        const slotById = new Map(readRecords(KEYS.horarios).map(function (slot) {
+        const slotById = new Map(readRecords(KEYS.horarios).concat(
+            laboratory.originalState.specialSlots || [],
+            laboratory.state.specialSlots || []
+        ).map(function (slot) {
             return [String(slot.id), slot];
         }));
         const classIds = new Set(activeClasses.map(function (turma) { return String(turma.id); }));
@@ -6637,7 +6724,9 @@
             throw new Error('A Grade oficial mudou depois que o Laboratório foi iniciado. Cancele este rascunho e abra o Laboratório novamente para evitar substituir alterações recentes.');
         }
         const changed = JSON.stringify(laboratory.originalState.assignments) !==
-            JSON.stringify(laboratory.state.assignments);
+            JSON.stringify(laboratory.state.assignments) ||
+            JSON.stringify(laboratory.originalState.specialSlots || []) !==
+            JSON.stringify(laboratory.state.specialSlots || []);
         const updatedState = changed ? cloneGradeState(laboratory.state) : officialState;
         if (changed) {
             const entry = Object.assign({
@@ -6665,7 +6754,9 @@
         const semester = getSemester();
         const laboratory = loadLaboratory(semester);
         const changed = JSON.stringify(laboratory.originalState.assignments) !==
-            JSON.stringify(laboratory.state.assignments);
+            JSON.stringify(laboratory.state.assignments) ||
+            JSON.stringify(laboratory.originalState.specialSlots || []) !==
+            JSON.stringify(laboratory.state.specialSlots || []);
         if (changed && !window.confirm('Descartar todas as alterações deste Laboratório? A Grade oficial não será modificada.')) return;
         localStorage.removeItem(laboratoryKey(semester));
         window.location.hash = '#/grade';
@@ -6689,7 +6780,7 @@
             throw new Error('Há mais de uma cobertura possível para esta aula. Remova a cobertura excedente manualmente antes de devolvê-la.');
         }
         const replacement = replacements[0] || null;
-        const slot = findById(KEYS.horarios, original.horario_id);
+        const slot = findGradeScheduleSlot(laboratory.state, original.horario_id);
         if (!slot || slot.dia_semana !== original.dia_semana ||
             String(slot.tipo || 'Aula').toLowerCase() !== 'aula') {
             throw new Error('O horário original desta aula não está mais disponível. Revise os horários antes de devolvê-la.');
@@ -6726,7 +6817,7 @@
         laboratory.state.activeTurmaId = Number(original.turma_id);
         localStorage.setItem(laboratoryKey(semester), JSON.stringify(laboratory));
         render();
-        const replacementSlot = replacement && findById(KEYS.horarios, replacement.horario_id);
+        const replacementSlot = replacement && findGradeScheduleSlot(laboratory.state, replacement.horario_id);
         const replacementDescription = replacement
             ? ' A aula de ' + (replacement.professor_nome || nameById(KEYS.professores, replacement.professor_id, 'Professor')) +
             ' foi removida de ' + (replacement.dia_semana || 'seu dia') +
@@ -6751,6 +6842,82 @@
         localStorage.setItem(key, JSON.stringify(state));
     }
 
+    function saveLaboratorySpecialSchedule(form) {
+        if (!isLaboratoryRoute()) throw new Error('Horários especiais só podem ser cadastrados no Laboratório.');
+        const data = new FormData(form);
+        const day = String(data.get('dia_semana') || '');
+        const start = String(data.get('hora_inicio') || '');
+        const end = String(data.get('hora_fim') || '');
+        const classIds = Array.from(form.querySelectorAll('input[name="turma_ids"]:checked')).map(function (input) {
+            return Number(input.value);
+        });
+        if (!DAYS.includes(day)) throw new Error('Selecione um dia da semana válido.');
+        if (!isValidClockTime(start) || !isValidClockTime(end) || end <= start) {
+            throw new Error('O horário final precisa ser posterior ao horário inicial.');
+        }
+        if (!classIds.length) throw new Error('Selecione pelo menos uma turma para este horário especial.');
+        const classes = activeRecords(KEYS.turmas, ['ativa', 'ativo']).filter(function (turma) {
+            return classIds.some(function (id) { return String(id) === String(turma.id); });
+        });
+        if (classes.length !== classIds.length) throw new Error('Uma ou mais turmas selecionadas não estão mais ativas.');
+        const semester = getSemester();
+        const laboratory = loadLaboratory(semester);
+        const specialSlots = Array.isArray(laboratory.state.specialSlots) ? laboratory.state.specialSlots : [];
+        const regularSlots = readRecords(KEYS.horarios);
+        classes.forEach(function (turma) {
+            const collidesWithRegular = regularSlots.some(function (slot) {
+                return slot.dia_semana === day &&
+                    timeRangesOverlap(start, end, slot.hora_inicio, slot.hora_fim);
+            });
+            if (collidesWithRegular) {
+                throw new Error('O horário especial de ' + turma.nome + ' se sobrepõe a um horário geral cadastrado para ' + day + '.');
+            }
+            const collidesWithSpecial = specialSlots.some(function (slot) {
+                return slot.dia_semana === day &&
+                    Array.isArray(slot.turma_ids) &&
+                    slot.turma_ids.some(function (id) { return String(id) === String(turma.id); }) &&
+                    timeRangesOverlap(start, end, slot.hora_inicio, slot.hora_fim);
+            });
+            if (collidesWithSpecial) {
+                throw new Error('O horário especial de ' + turma.nome + ' se sobrepõe a outro período especial de ' + day + '.');
+            }
+        });
+        const nextSpecialId = specialSlots.reduce(function (minimum, slot) {
+            const id = Number(slot.id);
+            return Number.isFinite(id) && id < minimum ? id : minimum;
+        }, 0) - 1;
+        laboratory.state.specialSlots = specialSlots.concat({
+            id: nextSpecialId,
+            dia_semana: day,
+            hora_inicio: start,
+            hora_fim: end,
+            tipo: 'Aula',
+            turma_ids: classIds,
+            especial: true
+        });
+        localStorage.setItem(laboratoryKey(semester), JSON.stringify(laboratory));
+        render();
+        notify('Horário especial adicionado ao Laboratório.', 'success');
+    }
+
+    function deleteLaboratorySpecialSlot(slotId) {
+        if (!isLaboratoryRoute()) throw new Error('Horários especiais só podem ser alterados no Laboratório.');
+        const semester = getSemester();
+        const laboratory = loadLaboratory(semester);
+        const specialSlots = Array.isArray(laboratory.state.specialSlots) ? laboratory.state.specialSlots : [];
+        const slot = specialSlots.find(function (item) { return String(item.id) === String(slotId); });
+        if (!slot) throw new Error('O horário especial não foi encontrado neste rascunho.');
+        if ((laboratory.state.assignments || []).some(function (assignment) {
+            return String(assignment.horario_id) === String(slot.id);
+        })) throw new Error('Remova ou mova as aulas deste período antes de excluir o horário especial.');
+        laboratory.state.specialSlots = specialSlots.filter(function (item) {
+            return String(item.id) !== String(slot.id);
+        });
+        localStorage.setItem(laboratoryKey(semester), JSON.stringify(laboratory));
+        render();
+        notify('Horário especial removido do Laboratório.', 'success');
+    }
+
     function addManualAssignment(form) {
         const data = new FormData(form);
         const turmaId = String(form.dataset.classId || '');
@@ -6760,12 +6927,16 @@
         const subjectId = Number(data.get('disciplina_id') || 0);
         const teacherId = Number(data.get('professor_id') || 0);
         if (!teacherId) throw new Error('Selecione uma disciplina com professor vinculado para adicionar a aula.');
-        const slot = findById(KEYS.horarios, slotId);
-        const subject = findById(KEYS.disciplinas, subjectId);
-        const teacher = findById(KEYS.professores, teacherId);
-        if (!turmaId || !slot || !subject || !teacher || slot.dia_semana !== day) throw new Error('Revise a turma, o dia, o horário, a disciplina e o professor selecionados.');
         const semester = getSemester();
         const state = readEditableSimulation(semester);
+        const slot = findGradeScheduleSlot(state, slotId);
+        const subject = findById(KEYS.disciplinas, subjectId);
+        const teacher = findById(KEYS.professores, teacherId);
+        if (!turmaId || !slot || !subject || !teacher || slot.dia_semana !== day ||
+            (slot.especial && (!Array.isArray(slot.turma_ids) ||
+                !slot.turma_ids.some(function (id) { return String(id) === turmaId; })))) {
+            throw new Error('Revise a turma, o dia, o horário, a disciplina e o professor selecionados.');
+        }
         const oldAssignment = assignmentId ? state.assignments.find(function (item) { return String(item.id) === assignmentId; }) : null;
         if (assignmentId && !oldAssignment) throw new Error('A aula que você tentou editar não foi encontrada.');
         if (getGradeProtections(semester).some(function (protection) {
@@ -6776,7 +6947,11 @@
         const remainingAssignments = state.assignments.filter(function (item) { return String(item.id) !== assignmentId; });
         const conflict = state.assignments.find(function (item) {
             if (String(item.id) === assignmentId) return false;
-            if (String(item.dia_semana) !== day || String(item.horario_id) !== String(slotId)) return false;
+            if (String(item.dia_semana) !== day) return false;
+            const otherSlot = findGradeScheduleSlot(state, item.horario_id);
+            const otherStart = otherSlot ? otherSlot.hora_inicio : item.hora_inicio;
+            const otherEnd = otherSlot ? otherSlot.hora_fim : item.hora_fim;
+            if (!timeRangesOverlap(slot.hora_inicio, slot.hora_fim, otherStart, otherEnd)) return false;
             return String(item.turma_id) === turmaId || String(item.professor_id) === String(teacherId);
         });
         const warnings = [];
@@ -6824,9 +6999,11 @@
         const semester = getSemester();
         const state = readEditableSimulation(semester);
         const assignment = state.assignments.find(function (item) { return String(item.id) === String(assignmentId); });
-        const slot = findById(KEYS.horarios, slotId);
+        const slot = findGradeScheduleSlot(state, slotId);
         if (!assignment || String(assignment.turma_id) !== String(classId)) throw new Error('A aula ou a turma de destino não foi encontrada.');
-        if (!slot || slot.dia_semana !== day || String(slot.tipo || 'Aula').toLowerCase() !== 'aula') {
+        if (!slot || slot.dia_semana !== day || String(slot.tipo || 'Aula').toLowerCase() !== 'aula' ||
+            (slot.especial && (!Array.isArray(slot.turma_ids) ||
+                !slot.turma_ids.some(function (id) { return String(id) === String(classId); })))) {
             throw new Error('O horário de destino não é um período de aula válido.');
         }
         if (String(assignment.dia_semana) === String(day) && String(assignment.horario_id) === String(slotId)) return;
@@ -6837,13 +7014,21 @@
         })) throw new Error('Este período está protegido para a turma e não pode receber uma aula.');
         const otherAssignments = state.assignments.filter(function (item) { return String(item.id) !== String(assignmentId); });
         if (otherAssignments.some(function (item) {
-            return String(item.turma_id) === String(classId) && String(item.dia_semana) === String(day) && String(item.horario_id) === String(slotId);
+            if (String(item.turma_id) !== String(classId) || String(item.dia_semana) !== String(day)) return false;
+            const otherSlot = findGradeScheduleSlot(state, item.horario_id);
+            return timeRangesOverlap(slot.hora_inicio, slot.hora_fim,
+                otherSlot ? otherSlot.hora_inicio : item.hora_inicio,
+                otherSlot ? otherSlot.hora_fim : item.hora_fim);
         })) {
             throw new Error('A turma já tem uma aula neste horário. Escolha um horário vazio.');
         }
         const warnings = [];
         if (otherAssignments.some(function (item) {
-            return String(item.professor_id) === String(assignment.professor_id) && String(item.dia_semana) === String(day) && String(item.horario_id) === String(slotId);
+            if (String(item.professor_id) !== String(assignment.professor_id) || String(item.dia_semana) !== String(day)) return false;
+            const otherSlot = findGradeScheduleSlot(state, item.horario_id);
+            return timeRangesOverlap(slot.hora_inicio, slot.hora_fim,
+                otherSlot ? otherSlot.hora_inicio : item.hora_inicio,
+                otherSlot ? otherSlot.hora_fim : item.hora_fim);
         })) warnings.push('O professor já tem outra aula neste período.');
         const availability = getTeacherAvailability(assignment.professor_id, day, slotId);
         if (availability.isPrd) throw new Error('O professor está em PRD neste dia e a aula não pode ser movida para esse período.');
@@ -7212,7 +7397,7 @@
             '<section class="card mt-3"><div class="card-header">Ranking de professores</div><div class="table-responsive"><table class="table table-hover align-middle mb-0"><thead><tr><th>#</th><th>Professor</th><th class="text-end">Aulas</th><th>Participação na grade</th></tr></thead><tbody>' +
             (teacherRows || emptyRow(4, 'Nenhum professor corresponde aos filtros selecionados.')) + '</tbody></table></div></section></div></div>';
         const reportProtections = getGradeProtections(semester);
-        const reportSlotsById = new Map(readRecords(KEYS.horarios).map(function (slot) {
+        const reportSlotsById = new Map(readRecords(KEYS.horarios).concat(state.specialSlots || []).map(function (slot) {
             return [String(slot.id), slot];
         }));
         const classSummaries = reportClasses.map(function (turma) {
@@ -8267,7 +8452,9 @@
         const effectiveAssignments = getCurrentGradeAssignments(state.assignments || [], semester);
         const rows = [['Semestre', 'Tipo', 'Turma', 'Dia', 'Início', 'Fim', 'Disciplina / proteção / evento', 'Professor']];
         const slotMap = {};
-        readRecords(KEYS.horarios).forEach(function (slot) { slotMap[String(slot.id)] = slot; });
+        readRecords(KEYS.horarios).concat(state.specialSlots || []).forEach(function (slot) {
+            slotMap[String(slot.id)] = slot;
+        });
         effectiveAssignments.forEach(function (item) {
             const slot = slotMap[String(item.horario_id)] || {};
             rows.push([
@@ -8313,7 +8500,7 @@
         const semester = getSemester();
         const state = readSimulation(semester);
         const effectiveAssignments = getCurrentGradeAssignments(state.assignments || [], semester);
-        const slots = readRecords(KEYS.horarios);
+        const slots = readRecords(KEYS.horarios).concat(state.specialSlots || []);
         const slotMap = {};
         slots.forEach(function (slot) { slotMap[String(slot.id)] = slot; });
         const assignments = effectiveAssignments.filter(function (assignment) {
@@ -8810,7 +8997,7 @@
                 aulas: affectedAssignments.length,
                 bloqueadas: blockedAssignments.length,
                 detalhesBloqueios: blockedAssignments.map(function (assignment) {
-                    const slot = findById(KEYS.horarios, assignment.horario_id);
+                    const slot = findGradeScheduleSlot(readSimulation(semester), assignment.horario_id);
                     const period = slot ? slot.hora_inicio + '–' + slot.hora_fim : 'horário removido';
                     return nameById(KEYS.turmas, assignment.turma_id, 'Turma removida') + ' · ' +
                         nameById(KEYS.disciplinas, assignment.disciplina_id, 'Disciplina removida') + ' · ' +
@@ -9146,9 +9333,7 @@
         if (!allClasses && !entity) throw new Error('Selecione uma turma ou professor válido para gerar o PDF.');
         const semester = getSemester();
         const state = readSimulation(semester);
-        const slots = readRecords(KEYS.horarios).filter(function (slot) {
-            return String(slot.tipo || 'Aula').toLowerCase() === 'aula';
-        });
+        const slots = getGradeScheduleSlots(state);
         const entities = allClasses
             ? activeRecords(KEYS.turmas, ['ativa', 'ativo'])
             : [entity];
@@ -9511,6 +9696,11 @@
             }
             else if (action === 'apply-laboratory') applyLaboratory();
             else if (action === 'cancel-laboratory') cancelLaboratory();
+            else if (action === 'delete-laboratory-special-slot') {
+                if (window.confirm('Excluir este horário especial do Laboratório?')) {
+                    deleteLaboratorySpecialSlot(button.dataset.slotId);
+                }
+            }
             else if (action === 'laboratory-filter-class') {
                 gradeTurmaFilter = button.dataset.classId || '';
                 gradeCourseFilter = '';
@@ -9588,12 +9778,12 @@
                     notify(error.message || 'Não foi possível gerar a declaração docente.', 'danger');
                 });
             } else if (action === 'clear-grade') {
-                if (window.confirm('Limpar todos os dados da grade deste semestre? Aulas, relatório, proteções, eventos e substituições serão removidos.')) {
+                if (window.confirm('Limpar todos os dados da grade deste semestre? Aulas, horários especiais, relatório, proteções, eventos e substituições serão removidos.')) {
                     const semester = getSemester();
                     gradeEditingId = null;
                     gradeFocusDay = '';
                     gradeFocusSlotId = '';
-                    saveSimulation(semester, { activeTurmaId: '', assignments: [], lastGenerationReport: null, qdpInfo: null, metodo: null });
+                    saveSimulation(semester, { activeTurmaId: '', assignments: [], specialSlots: [], lastGenerationReport: null, qdpInfo: null, metodo: null });
                     saveRecords(KEYS.protecoesGrade, readRecords(KEYS.protecoesGrade).filter(function (record) {
                         return String(record.semestre_letivo || '') !== semester;
                     }), 'ProtecoesGrade');
@@ -9718,6 +9908,9 @@
             } else if (form.id === 'manual-assignment-form') {
                 event.preventDefault();
                 addManualAssignment(form);
+            } else if (form.id === 'laboratory-special-slot-form') {
+                event.preventDefault();
+                saveLaboratorySpecialSchedule(form);
             } else if (form.id === 'pre-generation-injection-form') {
                 event.preventDefault();
                 savePreGenerationInjection(form);
