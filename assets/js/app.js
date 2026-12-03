@@ -2886,7 +2886,31 @@
         return labels[priority] || labels.media;
     }
 
+    function renderBulkDeleteButton(route, scope) {
+        return '<button class="btn btn-sm btn-outline-danger" type="button" data-action="delete-selected-records" data-route="' +
+            h(route) + '" data-bulk-scope="' + h(scope) + '" disabled><i class="bi bi-trash me-1"></i>Excluir selecionados (<span data-bulk-count>0</span>)</button>';
+    }
+
+    function updateBulkDeleteToolbar(scope) {
+        const selected = Array.from(document.querySelectorAll('[data-record-select][data-bulk-scope="' + scope + '"]:checked'));
+        const button = document.querySelector('[data-action="delete-selected-records"][data-bulk-scope="' + scope + '"]');
+        if (button) {
+            button.disabled = selected.length === 0;
+            const count = button.querySelector('[data-bulk-count]');
+            if (count) count.textContent = String(selected.length);
+        }
+        const selectAll = document.querySelector('[data-action="select-visible-records"][data-bulk-scope="' + scope + '"]');
+        if (selectAll) {
+            const visible = Array.from(document.querySelectorAll('[data-record-select][data-bulk-scope="' + scope + '"]'))
+                .filter(function (checkbox) { return !checkbox.closest('[hidden]'); });
+            const checked = visible.filter(function (checkbox) { return checkbox.checked; }).length;
+            selectAll.checked = visible.length > 0 && checked === visible.length;
+            selectAll.indeterminate = checked > 0 && checked < visible.length;
+        }
+    }
+
     function renderNotes(isPopup) {
+        const bulkScope = isPopup ? 'notes-popup' : 'notes-main';
         const records = readRecords(KEYS.notas).slice().sort(function (a, b) {
             return String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || ''));
         });
@@ -2921,7 +2945,8 @@
                 return '<article class="note-card note-color-' + h(color) + '" data-global-record-id="' + h(note.id) + '" data-note-id="' + h(note.id) +
                     '" draggable="true" tabindex="-1" data-note-search="' +
                     h([note.titulo, note.texto, notePriorityLabel(priority)].join(' ').toLocaleLowerCase('pt-BR')) + '">' +
-                    '<div class="note-card-top"><span class="note-priority note-priority-' + h(priority) + '">' +
+                    '<div class="note-card-top"><label class="form-check mb-0"><input class="form-check-input" type="checkbox" data-record-select data-bulk-scope="' +
+                    bulkScope + '" value="' + h(note.id) + '" aria-label="Selecionar nota ' + h(note.titulo || 'Sem título') + '"></label><span class="note-priority note-priority-' + h(priority) + '">' +
                     h(notePriorityLabel(priority)) + '</span><div class="note-card-actions">' +
                     '<button type="button" class="note-star' + (favorite ? ' is-favorite' : '') + '" data-action="note-star" data-id="' + h(note.id) +
                     '" aria-label="' + (favorite ? 'Remover dos favoritos' : 'Adicionar aos favoritos') + '" aria-pressed="' + String(favorite) +
@@ -2950,7 +2975,9 @@
             '</div></form></div></section>';
         const board = '<div class="d-flex flex-wrap justify-content-between align-items-end gap-2 mb-3"><div><h2 class="h5 mb-1">Quadro de anotações</h2>' +
             '<p class="small text-muted mb-0">Defina prioridade e prazo; arraste cada cartão para outra etapa conforme a tarefa evolui.</p></div>' +
-            '<div class="d-flex flex-wrap align-items-end gap-2"><div><label class="form-label mb-1" for="' + (isPopup ? 'notes-popup-search' : 'notes-search') +
+            '<div class="d-flex flex-wrap align-items-end gap-2"><label class="form-check mb-1"><input class="form-check-input" type="checkbox" data-action="select-visible-records" data-bulk-scope="' +
+            bulkScope + '" aria-label="Selecionar todas as notas visíveis"><span class="form-check-label">Selecionar todas</span></label>' +
+            renderBulkDeleteButton('notas', bulkScope) + '<div><label class="form-label mb-1" for="' + (isPopup ? 'notes-popup-search' : 'notes-search') +
             '">Buscar nas anotações</label><input id="' + (isPopup ? 'notes-popup-search' : 'notes-search') +
             '" class="form-control form-control-sm" type="search" placeholder="Título, texto ou prioridade"></div>' +
             (isPopup ? '' : renderDataSectionToggle('notes-board', 'Mostrar anotações', 'Recolher anotações')) + '</div></div>' +
@@ -3056,12 +3083,14 @@
             const demandLessonsAttribute = route === 'demandas'
                 ? ' data-demand-lessons="' + h(Number(record.aulas_semanais || record.aulas_previstas || 0)) + '"'
                 : '';
-            return '<tr data-global-record-id="' + h(record.id) + '" tabindex="-1"' + filterAttributes + demandLessonsAttribute + '>' + cells + '<td><div class="table-actions">' +
+            return '<tr data-global-record-id="' + h(record.id) + '" tabindex="-1"' + filterAttributes + demandLessonsAttribute +
+                '><td><input class="form-check-input" type="checkbox" data-record-select data-bulk-scope="crud" value="' + h(record.id) +
+                '" aria-label="Selecionar registro ' + h(record.nome || record.titulo || record.dia_semana || record.id) + '"></td>' + cells + '<td><div class="table-actions">' +
                 '<button type="button" class="btn btn-sm btn-outline-primary" data-action="edit" data-id="' + h(record.id) + '" aria-label="Editar"><i class="bi bi-pencil"></i></button>' +
                 '<button type="button" class="btn btn-sm btn-outline-danger" data-action="delete" data-id="' + h(record.id) + '" aria-label="Excluir"><i class="bi bi-trash"></i></button>' +
                 '</div></td></tr>';
         }).join('');
-        const emptyCols = spec.columns.length + 1;
+        const emptyCols = spec.columns.length + 2;
         const recordFilters = renderRecordFilters(route, records);
         const totalDemandLessons = records.reduce(function (total, record) {
             return total + Number(record.aulas_semanais || record.aulas_previstas || 0);
@@ -3122,12 +3151,13 @@
             scheduleCopy +
             '<div class="card module-records-card"><div class="card-header d-flex align-items-center justify-content-between gap-2 flex-wrap"><strong>Registros (<span id="table-visible-count">' + records.length + '</span>)' +
             (route === 'demandas' ? ' · <span id="demand-visible-lessons">' + totalDemandLessons + '</span> aulas semanais previstas' : '') + '</strong>' +
-            '<div class="d-flex flex-wrap align-items-center gap-2 no-print">' +
+            '<div class="d-flex flex-wrap align-items-center gap-2 no-print"><label class="form-check mb-0"><input class="form-check-input" type="checkbox" data-action="select-visible-records" data-bulk-scope="crud" aria-label="Selecionar todos os registros visíveis"><span class="form-check-label">Selecionar visíveis</span></label>' +
+            renderBulkDeleteButton(route, 'crud') +
             '<input id="table-search" class="form-control form-control-sm" style="max-width:260px" type="search" placeholder="Filtrar registros" aria-label="Filtrar registros">' +
             renderDataSectionToggle('records-' + route, 'Mostrar registros', 'Recolher registros') + '</div></div>' +
             recordFilters +
             renderDataSectionContent('records-' + route,
-                '<div class="table-responsive"><table class="table table-hover align-middle mb-0"><thead><tr>' +
+                '<div class="table-responsive"><table class="table table-hover align-middle mb-0"><thead><tr><th></th>' +
                 spec.columns.map(function (column) { return '<th>' + h(column[1]) + '</th>'; }).join('') + '<th class="text-end">Ações</th></tr></thead><tbody>' +
                 (rows || '<tr><td colspan="' + emptyCols + '"><div class="empty-state"><i class="bi bi-inbox"></i>Nenhum registro. Use o formulário acima para começar.</div></td></tr>') +
                 (rows ? '<tr id="record-filter-empty" hidden><td colspan="' + emptyCols + '"><div class="empty-state"><i class="bi bi-funnel"></i>Nenhum registro encontrado com esses filtros.</div></td></tr>' : '') +
@@ -3294,23 +3324,28 @@
     function applyRecordFilters() {
         const route = window.location.hash.replace(/^#\/?/, '').split('/')[0] || '';
         const definitions = getRecordFilterDefinitions(route);
-        const rows = Array.from(document.querySelectorAll('#view tbody tr[data-filter-' + definitions[0].name + ']'));
-        const query = String(document.getElementById('table-search').value || '').trim().toLocaleLowerCase('pt-BR');
+        const rows = Array.from(document.querySelectorAll('#view tbody tr[data-global-record-id]'));
+        const search = document.getElementById('table-search');
+        const query = String(search ? search.value : '').trim().toLocaleLowerCase('pt-BR');
         let visible = 0;
         rows.forEach(function (row) {
             const matchesFilters = definitions.every(function (filter) {
                 const value = row.dataset['filter' + filter.name.charAt(0).toUpperCase() + filter.name.slice(1)] || '';
                 if (filter.type === 'select') {
-                    const selected = document.getElementById('record-filter-' + filter.name).value;
+                    const control = document.getElementById('record-filter-' + filter.name);
+                    const selected = control ? control.value : '';
                     return !selected || (selected === '__owltime_empty__' ? !value : value === selected);
                 }
                 if (filter.type === 'range') {
-                    const minimum = document.getElementById('record-filter-' + filter.name + '-min').value;
-                    const maximum = document.getElementById('record-filter-' + filter.name + '-max').value;
+                    const minControl = document.getElementById('record-filter-' + filter.name + '-min');
+                    const maxControl = document.getElementById('record-filter-' + filter.name + '-max');
+                    const minimum = minControl ? minControl.value : '';
+                    const maximum = maxControl ? maxControl.value : '';
                     const numericValue = Number(value);
                     return (!minimum || numericValue >= Number(minimum)) && (!maximum || numericValue <= Number(maximum));
                 }
-                const filterValue = document.getElementById('record-filter-' + filter.name).value;
+                const control = document.getElementById('record-filter-' + filter.name);
+                const filterValue = control ? control.value : '';
                 if (!filterValue) return true;
                 if (filter.type === 'date') return value.slice(0, 10) >= filterValue;
                 if (filter.type === 'time') {
@@ -3333,6 +3368,7 @@
         }
         const emptyState = document.getElementById('record-filter-empty');
         if (emptyState) emptyState.hidden = visible > 0;
+        updateBulkDeleteToolbar('crud');
     }
 
     function renderBulkDemandForm() {
@@ -5045,7 +5081,9 @@
             }).join('');
             const transferStatus = matchingAssignments + ' aula(s) transferida(s)' +
                 (blockedAssignments.length ? ' · ' + blockedAssignments.length + ' bloqueada(s)' : '');
-            return '<tr><td>' + h(isCampusExit ? 'Todas as turmas' : nameById(KEYS.turmas, record.turma_id, record.turma_nome || 'Turma removida')) + '</td><td>' +
+            return '<tr><td><input class="form-check-input" type="checkbox" data-record-select data-bulk-scope="substitutions" value="' +
+                h(record.id) + '" aria-label="Selecionar substituição"></td><td>' +
+                h(isCampusExit ? 'Todas as turmas' : nameById(KEYS.turmas, record.turma_id, record.turma_nome || 'Turma removida')) + '</td><td>' +
                 h(isCampusExit ? 'Todas as disciplinas' : nameById(KEYS.disciplinas, record.disciplina_id, record.disciplina_nome || 'Disciplina removida')) + '</td><td>' +
                 h(nameById(KEYS.professores, record.professor_original_id, record.professor_original_nome || 'Professor removido')) + ' → ' +
                 h(nameById(KEYS.professores, record.professor_substituto_id, record.professor_substituto_nome || 'Professor removido')) +
@@ -5058,7 +5096,7 @@
                 '</td><td class="text-end"><div class="table-actions"><button class="btn btn-sm btn-outline-primary" type="button" data-action="edit-teacher-substitution" data-id="' +
                 h(record.id) + '" aria-label="Editar substituição"><i class="bi bi-pencil"></i></button><button class="btn btn-sm btn-outline-danger" type="button" data-action="delete-teacher-substitution" data-id="' +
                 h(record.id) + '" aria-label="Excluir substituição"><i class="bi bi-trash"></i></button></div></td></tr>' +
-                (blockedRows ? '<tr class="substitution-impact-row"><td colspan="6"><div class="alert alert-warning py-2 mb-2"><strong>Impactos bloqueados:</strong><ul class="mb-0 mt-1">' +
+                (blockedRows ? '<tr class="substitution-impact-row"><td colspan="7"><div class="alert alert-warning py-2 mb-2"><strong>Impactos bloqueados:</strong><ul class="mb-0 mt-1">' +
                     blockedRows + '</ul></div></td></tr>' : '');
         }).join('');
         return '<section class="card mb-3 no-print teacher-substitution-panel"><div class="card-header d-flex align-items-center gap-2"><strong>Vigências e substituições</strong></div><div class="card-body">' +
@@ -5089,9 +5127,11 @@
             (editingSubstitution ? '<button class="btn btn-outline-secondary" type="button" data-action="cancel-teacher-substitution-edit">Cancelar</button>' : '') + '</div>' +
             '<div class="col-12 small text-muted" id="substitution-scope-summary" hidden></div></form>' +
             '<div class="d-flex justify-content-between align-items-center gap-2 mt-4 mb-2"><strong>Substituições registradas (' + substitutions.length + ')</strong>' +
+            '<div class="d-flex align-items-center gap-2"><label class="form-check mb-0"><input class="form-check-input" type="checkbox" data-action="select-visible-records" data-bulk-scope="substitutions" aria-label="Selecionar todas as substituições visíveis"><span class="form-check-label">Selecionar todas</span></label>' +
+            renderBulkDeleteButton('substituicoes-docentes', 'substitutions') +
             renderDataSectionToggle('teacher-substitutions', 'Mostrar substituições', 'Recolher substituições') + '</div>' +
-            renderDataSectionContent('teacher-substitutions', '<div class="table-responsive"><table class="table table-sm table-hover align-middle mb-0"><thead><tr><th>Turma</th><th>Disciplina</th><th>Substituição</th><th>Vigência</th><th>Aulas afetadas</th><th></th></tr></thead><tbody>' +
-                (rows || '<tr><td colspan="6" class="text-center text-muted py-3">Nenhuma substituição registrada para ' + h(semester) + '.</td></tr>') +
+            renderDataSectionContent('teacher-substitutions', '<div class="table-responsive"><table class="table table-sm table-hover align-middle mb-0"><thead><tr><th></th><th>Turma</th><th>Disciplina</th><th>Substituição</th><th>Vigência</th><th>Aulas afetadas</th><th></th></tr></thead><tbody>' +
+                (rows || '<tr><td colspan="7" class="text-center text-muted py-3">Nenhuma substituição registrada para ' + h(semester) + '.</td></tr>') +
                 '</tbody></table></div>') + '</div></section>';
     }
 
@@ -5552,6 +5592,33 @@
         if (teacherSubstitutionEditingId === String(id)) teacherSubstitutionEditingId = '';
         render();
         notify('Substituição removida.', 'success');
+    }
+
+    function deleteTeacherSubstitutions(ids) {
+        const selectedIds = new Set((Array.isArray(ids) ? ids : [ids]).map(String));
+        const records = readRecords(KEYS.substituicoes);
+        const selected = records.filter(function (record) { return selectedIds.has(String(record.id)); });
+        if (!selected.length) throw new Error('Nenhuma substituição selecionada foi encontrada.');
+        if (!window.confirm('Excluir ' + selected.length + ' substituição(ões) selecionada(s)?')) return;
+        const updatedRecords = records.filter(function (record) { return !selectedIds.has(String(record.id)); });
+        const statusUpdates = new Map();
+        selected.forEach(function (record) {
+            if (record.abrangencia !== 'todas-aulas-professor') return;
+            const teacherId = String(record.professor_original_id);
+            const hasOtherCampusExit = updatedRecords.some(function (item) {
+                return item.abrangencia === 'todas-aulas-professor' &&
+                    String(item.professor_original_id) === teacherId;
+            });
+            const teacher = findById(KEYS.professores, teacherId);
+            if (!hasOtherCampusExit && teacher &&
+                String(teacher.status || '').toLowerCase() === 'inativo') {
+                statusUpdates.set(teacherId, record.status_anterior_professor || 'Ativo');
+            }
+        });
+        saveSubstitutionsAndTeacherStatuses(updatedRecords, statusUpdates);
+        teacherSubstitutionEditingId = '';
+        render();
+        notify(selected.length + (selected.length === 1 ? ' substituição removida.' : ' substituições removidas.'), 'success');
     }
 
     function getTeacherAvailability(professorId, day, slotId) {
@@ -8066,6 +8133,126 @@
         notify('Registro excluído.', 'success');
     }
 
+    function deleteRecords(route, ids) {
+        const spec = specs[route];
+        if (!spec) throw new Error('Este cadastro não permite exclusão em lote.');
+        const selectedIds = new Set((Array.isArray(ids) ? ids : [ids]).map(String));
+        const existingRecords = readRecords(spec.key);
+        const selectedRecords = existingRecords.filter(function (record) {
+            return selectedIds.has(String(record.id));
+        });
+        if (!selectedRecords.length) throw new Error('Nenhum registro selecionado foi encontrado.');
+        const actualIds = new Set(selectedRecords.map(function (record) { return String(record.id); }));
+        const hasDependency = selectedRecords.some(function (record) {
+            const id = String(record.id);
+            if (route === 'grupos') {
+                return readRecords(KEYS.vinculos).some(function (link) {
+                    return (Array.isArray(link.grupo_ids) ? link.grupo_ids : []).some(function (groupId) {
+                        return String(groupId) === id;
+                    });
+                });
+            }
+            if (route === 'peculiaridades') {
+                return readRecords(KEYS.protecoesGrade).some(function (item) { return String(item.peculiaridade_id) === id; });
+            }
+            if (route === 'eventos') {
+                return readRecords(KEYS.eventosGrade).some(function (item) { return String(item.evento_id) === id; });
+            }
+            if (route === 'sorts') {
+                return readRecords(KEYS.protecoesGrade).some(function (item) {
+                    return item.tipo_marcacao === 'sort' && String(item.sort_id) === id;
+                });
+            }
+            return false;
+        });
+        if (hasDependency) {
+            if (route === 'grupos') throw new Error('Um ou mais grupos selecionados estão associados a vínculos professor-disciplina. Remova-os dos vínculos antes de excluir para não ampliar o alcance desses professores.');
+            if (route === 'peculiaridades') throw new Error('Uma ou mais proteções selecionadas estão aplicadas a turmas. Remova as marcações na Grade oficial antes de excluí-las.');
+            if (route === 'eventos') throw new Error('Um ou mais eventos selecionados estão aplicados a turmas. Remova as marcações na Grade oficial antes de excluí-los.');
+            throw new Error('Um ou mais sorts selecionados estão aplicados na Grade oficial. Remova as aplicações antes de excluí-los.');
+        }
+        const labels = selectedRecords.slice(0, 3).map(function (record) {
+            return record.nome || record.titulo || record.dia_semana || 'registro';
+        });
+        const labelSummary = labels.join(', ') + (selectedRecords.length > labels.length
+            ? ' e mais ' + (selectedRecords.length - labels.length)
+            : '');
+        if (!window.confirm('Excluir ' + selectedRecords.length + ' registro(s) selecionado(s) (' + labelSummary +
+            ')? Esta ação não pode ser desfeita sem um backup.')) return;
+        saveRecords(spec.key, existingRecords.filter(function (record) {
+            return !actualIds.has(String(record.id));
+        }), spec.module);
+        if (route === 'cursos') {
+            [KEYS.disciplinas, KEYS.turmas].forEach(function (key) {
+                saveRecords(key, readRecords(key).map(function (item) {
+                    return actualIds.has(String(item.curso_id))
+                        ? Object.assign({}, item, { curso_id: null, curso_nome: '' })
+                        : item;
+                }), key);
+            });
+            saveRecords(KEYS.eventos, readRecords(KEYS.eventos).map(function (event) {
+                return Object.assign({}, event, {
+                    curso_ids: (Array.isArray(event.curso_ids) ? event.curso_ids : []).filter(function (id) {
+                        return !actualIds.has(String(id));
+                    })
+                });
+            }), 'Eventos');
+        } else if (route === 'professores') {
+            [KEYS.vinculos, KEYS.disponibilidade].forEach(function (key) {
+                saveRecords(key, readRecords(key).filter(function (item) {
+                    return !actualIds.has(String(item.professor_id));
+                }), key);
+            });
+        } else if (route === 'disciplinas') {
+            [KEYS.vinculos, KEYS.demandas].forEach(function (key) {
+                saveRecords(key, readRecords(key).filter(function (item) {
+                    return !actualIds.has(String(item.disciplina_id));
+                }), key);
+            });
+        } else if (route === 'turmas') {
+            [KEYS.demandas, KEYS.protecoesGrade, KEYS.eventosGrade].forEach(function (key) {
+                saveRecords(key, readRecords(key).filter(function (item) {
+                    return !actualIds.has(String(item.turma_id));
+                }), key);
+            });
+            saveRecords(KEYS.grupos, readRecords(KEYS.grupos).map(function (group) {
+                return Object.assign({}, group, {
+                    turma_ids: (Array.isArray(group.turma_ids) ? group.turma_ids : []).filter(function (id) {
+                        return !actualIds.has(String(id));
+                    })
+                });
+            }), 'Grupos');
+            saveRecords(KEYS.sorts, readRecords(KEYS.sorts).map(function (sort) {
+                if (!Array.isArray(sort.subgrupos)) {
+                    return Object.assign({}, sort, {
+                        turma_ids: (Array.isArray(sort.turma_ids) ? sort.turma_ids : []).filter(function (id) {
+                            return !actualIds.has(String(id));
+                        })
+                    });
+                }
+                return Object.assign({}, sort, {
+                    subgrupos: sort.subgrupos.map(function (group) {
+                        return Object.assign({}, group, {
+                            turma_ids: (Array.isArray(group.turma_ids) ? group.turma_ids : []).filter(function (id) {
+                                return !actualIds.has(String(id));
+                            })
+                        });
+                    }).filter(function (group) { return group.turma_ids.length; })
+                });
+            }), 'Sorts');
+        } else if (route === 'horarios') {
+            [KEYS.disponibilidade, KEYS.protecoesGrade, KEYS.eventosGrade].forEach(function (key) {
+                saveRecords(key, readRecords(key).filter(function (item) {
+                    return !actualIds.has(String(item.horario_id));
+                }), key);
+            });
+        }
+        editing = null;
+        if (route === 'notas') renderNotesAfterMutation();
+        else render();
+        notify(selectedRecords.length + (selectedRecords.length === 1 ? ' registro excluído.' : ' registros excluídos.'), 'success');
+    }
+
     function updateSimulation(transform) {
         const semester = getSemester();
         const state = readEditableSimulation(semester);
@@ -9305,6 +9492,12 @@
             } else if (action === 'delete') {
                 const route = button.dataset.route || (window.location.hash.replace(/^#\/?/, '').split('/')[0] || '');
                 deleteRecord(route, button.dataset.id);
+            } else if (action === 'delete-selected-records') {
+                const scope = button.dataset.bulkScope;
+                const ids = Array.from(document.querySelectorAll('[data-record-select][data-bulk-scope="' + scope + '"]:checked'))
+                    .map(function (checkbox) { return checkbox.value; });
+                if (button.dataset.route === 'substituicoes-docentes') deleteTeacherSubstitutions(ids);
+                else deleteRecords(button.dataset.route, ids);
             } else if (action === 'cancel-edit') {
                 editing = null;
                 if (document.getElementById('notes-dialog').open) refreshNotesDialog();
@@ -9549,7 +9742,15 @@
     }
 
     function handleChange(event) {
-        if (event.target.dataset.setting === 'theme') {
+        if (event.target.matches('[data-action="select-visible-records"]')) {
+            const scope = event.target.dataset.bulkScope;
+            const checkboxes = Array.from(document.querySelectorAll('[data-record-select][data-bulk-scope="' + scope + '"]'))
+                .filter(function (checkbox) { return !checkbox.closest('[hidden]'); });
+            checkboxes.forEach(function (checkbox) { checkbox.checked = event.target.checked; });
+            updateBulkDeleteToolbar(scope);
+        } else if (event.target.matches('[data-record-select]')) {
+            updateBulkDeleteToolbar(event.target.dataset.bulkScope);
+        } else if (event.target.dataset.setting === 'theme') {
             const color = String(event.target.value || '').toUpperCase();
             if (!/^#[0-9A-F]{6}$/.test(color)) {
                 notify('Selecione uma cor hexadecimal válida.', 'warning');
@@ -9791,6 +9992,7 @@
                 const count = column.querySelector('header > span');
                 if (count) count.textContent = String(visible);
             });
+            updateBulkDeleteToolbar(event.target.id === 'notes-popup-search' ? 'notes-popup' : 'notes-main');
             return;
         }
 
