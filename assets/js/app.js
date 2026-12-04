@@ -254,6 +254,8 @@
     let manualLegendCollapsed = true;
     let laboratoryPendingTab = 'professores';
     let laboratoryPendingCollapsed = false;
+    let laboratoryPendingPosition = null;
+    let laboratoryPendingDragMoved = false;
     const laboratoryPendingFilters = { professores: '', turmas: '', disciplinas: '' };
     let reportTeacherRankingCollapsed = true;
     let workloadTeacherFilter = '';
@@ -4916,7 +4918,8 @@
         const pdfExportControls = !editable
             ? '<div class="d-flex flex-wrap align-items-end gap-2 no-print"><div><label class="form-label mb-1" for="pdf-export-type">Exportar por</label><select class="form-select form-select-sm" id="pdf-export-type"><option value="turma"' + (pdfExportType === 'turma' ? ' selected' : '') + '>Turma</option><option value="professor"' + (pdfExportType === 'professor' ? ' selected' : '') + '>Professor</option></select></div>' +
             '<div><label class="form-label mb-1" for="pdf-export-entity">' + (pdfExportType === 'turma' ? 'Turma' : 'Professor') + '</label><select class="form-select form-select-sm" id="pdf-export-entity">' +
-            (pdfExportType === 'turma' ? '<option value="todas"' + (pdfExportId === 'todas' ? ' selected' : '') + '>Todas as turmas</option>' : '') +
+            '<option value="todas"' + (pdfExportId === 'todas' ? ' selected' : '') + '>' +
+                (pdfExportType === 'turma' ? 'Todas as turmas' : 'Todos os professores') + '</option>' +
             (pdfRecords.length ? pdfRecords.map(function (item) {
                 return '<option value="' + h(item.id) + '"' + (String(item.id) === pdfExportId ? ' selected' : '') + '>' + h(item.nome) + '</option>';
             }).join('') : '<option value="">Nenhum registro cadastrado</option>') + '</select></div>' +
@@ -4927,13 +4930,13 @@
             (pdfRecords.length && pdfExportId !== 'todas' ? '' : ' disabled') + '><i class="bi bi-file-earmark-pdf me-1"></i>Baixar PDF individual</button>' +
             '<button class="btn btn-sm btn-outline-primary" type="button" data-action="share-individual-schedule-pdf"' +
             (pdfRecords.length && pdfExportId !== 'todas' ? '' : ' disabled') + '><i class="bi bi-share me-1"></i>Compartilhar PDF</button>' +
-            (pdfExportType === 'turma' && pdfExportId === 'todas'
+            (pdfExportId === 'todas'
                 ? '<button class="btn btn-sm btn-outline-primary" type="button" data-action="share-complete-schedule-pdf"' +
-                (pdfRecords.length ? '' : ' disabled') + '><i class="bi bi-collection me-1"></i>Compartilhar grade completa</button>'
+                (pdfRecords.length ? '' : ' disabled') + '><i class="bi bi-collection me-1"></i>Compartilhar todos</button>'
                 : '') +
             '<button class="btn btn-sm btn-outline-secondary" type="button" data-action="share-individual-schedule"' +
             (pdfRecords.length && pdfExportId !== 'todas' ? '' : ' disabled') + '><i class="bi bi-share me-1"></i>Compartilhar resumo</button></div>' +
-            '<p class="form-text no-print mb-0">PDFs individuais ou a grade de todas as turmas podem ser enviados como arquivo pelo menu de compartilhamento do dispositivo. O Owltime mantém os dados localmente; publicação por link requer um serviço externo.</p>'
+            '<p class="form-text no-print mb-0">PDFs individuais ou a grade completa de todas as turmas/todos os professores podem ser enviados como arquivo pelo menu de compartilhamento do dispositivo. O Owltime mantém os dados localmente; publicação por link requer um serviço externo.</p>'
             : '';
         const courseFilter = '<div class="grade-filter"><label class="form-label mb-1" for="grade-course-filter">Filtrar curso</label><select class="form-select" id="grade-course-filter">' +
             '<option value="">Todos os cursos</option>' +
@@ -6499,9 +6502,13 @@
     function renderLaboratoryPendingPanel(laboratory) {
         if (laboratoryPendingCollapsed) {
             const pendingCount = getLaboratoryPending(laboratory).length;
+            const positionStyle = laboratoryPendingPosition
+                ? ' style="left:' + laboratoryPendingPosition.left + 'px;top:' + laboratoryPendingPosition.top + 'px;right:auto"'
+                : '';
             return '<button class="laboratory-panel-launcher" type="button" data-action="toggle-laboratory-pending-panel" ' +
                 'aria-controls="laboratory-pending-panel" aria-expanded="false" aria-label="Expandir painel do Laboratório; ' +
-                pendingCount + ' aula(s) pendente(s)" title="Expandir painel do Laboratório">' +
+                pendingCount + ' aula(s) pendente(s)" title="Arraste para mover; clique para expandir o painel"' +
+                positionStyle + '>' +
                 '<img src="assets/img/logo.png" alt=""></button>';
         }
         const semester = getSemester();
@@ -6603,8 +6610,11 @@
         const selectedCount = laboratoryPendingTab === 'professores'
             ? filteredPending.length
             : laboratoryPendingTab === 'turmas' ? filteredClassIssues : filteredDisciplineIssues;
-        return '<aside id="laboratory-pending-panel" class="laboratory-pending-panel" aria-live="polite" aria-label="Situação de professores, turmas e disciplinas">' +
-            '<div class="laboratory-pending-heading"><strong><i class="bi bi-sticky me-1" aria-hidden="true"></i>Situação da grade</strong>' +
+        const positionStyle = laboratoryPendingPosition
+            ? ' style="left:' + laboratoryPendingPosition.left + 'px;top:' + laboratoryPendingPosition.top + 'px;right:auto"'
+            : '';
+        return '<aside id="laboratory-pending-panel" class="laboratory-pending-panel" aria-live="polite" aria-label="Situação de professores, turmas e disciplinas"' + positionStyle + '>' +
+            '<div class="laboratory-pending-heading" data-laboratory-drag-handle><strong><i class="bi bi-sticky me-1" aria-hidden="true"></i>Situação da grade</strong>' +
             '<button class="laboratory-panel-collapse" type="button" data-action="toggle-laboratory-pending-panel" aria-controls="laboratory-pending-panel" aria-expanded="true" aria-label="Ocultar painel de pendências" title="Ocultar painel">' +
             '<i class="bi bi-chevron-up" aria-hidden="true"></i><span>Ocultar</span></button>' +
             '<span class="badge text-bg-' + (selectedCount ? 'warning' : 'success') + '">' + selectedCount + '</span></div>' +
@@ -6615,6 +6625,59 @@
             filterControl +
             '<div id="laboratory-tab-content" class="laboratory-pending-content" role="tabpanel" aria-labelledby="laboratory-tab-' +
             laboratoryPendingTab + '">' + content + '</div></aside>';
+    }
+
+    function setupLaboratoryPendingDragging() {
+        const panel = document.getElementById('laboratory-pending-panel');
+        const launcher = document.querySelector('.laboratory-panel-launcher');
+        const handle = panel
+            ? panel.querySelector('[data-laboratory-drag-handle]')
+            : launcher;
+        if (!handle) return;
+
+        handle.addEventListener('pointerdown', function (event) {
+            if (event.button !== undefined && event.button !== 0) return;
+            if (panel && event.target.closest('button, a, select, input, textarea')) return;
+
+            const element = panel || launcher;
+            if (!element) return;
+            const rect = element.getBoundingClientRect();
+            const offsetX = event.clientX - rect.left;
+            const offsetY = event.clientY - rect.top;
+            let moved = false;
+
+            element.setPointerCapture && element.setPointerCapture(event.pointerId);
+            element.classList.add('is-dragging');
+            event.preventDefault();
+
+            function movePointer(pointerEvent) {
+                const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
+                const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
+                const left = Math.min(maxLeft, Math.max(8, pointerEvent.clientX - offsetX));
+                const top = Math.min(maxTop, Math.max(8, pointerEvent.clientY - offsetY));
+                if (Math.abs(pointerEvent.clientX - (rect.left + offsetX)) > 3 ||
+                    Math.abs(pointerEvent.clientY - (rect.top + offsetY)) > 3) moved = true;
+                laboratoryPendingPosition = { left: Math.round(left), top: Math.round(top) };
+                element.style.left = left + 'px';
+                element.style.top = top + 'px';
+                element.style.right = 'auto';
+            }
+
+            function finishPointer() {
+                element.classList.remove('is-dragging');
+                element.removeEventListener('pointermove', movePointer);
+                element.removeEventListener('pointerup', finishPointer);
+                element.removeEventListener('pointercancel', finishPointer);
+                if (moved) {
+                    laboratoryPendingDragMoved = true;
+                    window.setTimeout(function () { laboratoryPendingDragMoved = false; }, 120);
+                }
+            }
+
+            element.addEventListener('pointermove', movePointer);
+            element.addEventListener('pointerup', finishPointer);
+            element.addEventListener('pointercancel', finishPointer);
+        });
     }
 
     function summarizeLaboratoryChanges(laboratory) {
@@ -8046,6 +8109,7 @@
             if (route === 'laboratorio') {
                 const assignmentForm = document.getElementById('manual-assignment-form');
                 const assignmentDialog = document.getElementById('manual-assignment-dialog');
+                setupLaboratoryPendingDragging();
                 if (assignmentForm) renderAssignmentGuidance(assignmentForm);
                 if (assignmentDialog) assignmentDialog.addEventListener('cancel', function () {
                     gradeEditingId = null;
@@ -8730,14 +8794,19 @@
     }
 
     function completeSchedulePdfDocument(schedules) {
-        if (!schedules.length) throw new Error('Não há turmas ativas para compartilhar.');
+        if (!schedules.length) throw new Error('Não há registros ativos para compartilhar.');
+        const isClassSchedule = schedules[0].type === 'turma';
+        const completeTitle = isClassSchedule ? 'Grade completa das turmas' : 'Horários de todos os professores';
+        const countLabel = isClassSchedule
+            ? schedules.length + (schedules.length === 1 ? ' turma' : ' turmas')
+            : schedules.length + (schedules.length === 1 ? ' professor' : ' professores');
         const content = [
             { text: 'OWLTIME · PLANEJAMENTO ESCOLAR', style: 'eyebrow' },
-            { text: 'Grade completa das turmas', style: 'title' },
+            { text: completeTitle, style: 'title' },
             {
                 columns: [
                     { text: 'Semestre ' + schedules[0].semester, style: 'meta' },
-                    { text: schedules.length + (schedules.length === 1 ? ' turma' : ' turmas'), style: 'meta', alignment: 'right' }
+                    { text: countLabel, style: 'meta', alignment: 'right' }
                 ],
                 margin: [0, 0, 0, 18]
             }
@@ -9237,10 +9306,17 @@
     }
 
     async function getCompleteSchedulePdfBlob() {
-        const turmas = activeRecords(KEYS.turmas, ['ativa', 'ativo']);
-        if (!turmas.length) throw new Error('Não há turmas ativas para compartilhar.');
-        const schedules = turmas.map(function (turma) {
-            return getIndividualSchedule('turma', turma.id);
+        const type = pdfExportType;
+        const entities = type === 'turma'
+            ? activeRecords(KEYS.turmas, ['ativa', 'ativo'])
+            : activeRecords(KEYS.professores, ['ativo']);
+        if (!entities.length) {
+            throw new Error(type === 'turma'
+                ? 'Não há turmas ativas para compartilhar.'
+                : 'Não há professores ativos para compartilhar.');
+        }
+        const schedules = entities.map(function (entity) {
+            return getIndividualSchedule(type, entity.id);
         });
         return createPdfBlob(completeSchedulePdfDocument(schedules));
     }
@@ -9289,15 +9365,19 @@
 
     async function shareCompleteSchedulePdf() {
         const blob = await getCompleteSchedulePdfBlob();
-        const file = new File([blob], 'owltime_grade_todas_as_turmas_' + getSemester().replace('/', '-') + '.pdf', {
+        const type = pdfExportType;
+        const scopeName = type === 'turma' ? 'todas_as_turmas' : 'todos_os_professores';
+        const file = new File([blob], 'owltime_grade_' + scopeName + '_' + getSemester().replace('/', '-') + '.pdf', {
             type: 'application/pdf'
         });
-        const title = 'Grade completa das turmas · ' + getSemester();
+        const title = (type === 'turma' ? 'Grade completa das turmas' : 'Horários de todos os professores') + ' · ' + getSemester();
         if (typeof navigator.share === 'function' && typeof navigator.canShare === 'function' &&
             navigator.canShare({ files: [file] })) {
             await navigator.share({
                 title: title,
-                text: 'Segue a grade completa de horários das turmas para o semestre ' + getSemester() + '.',
+                text: type === 'turma'
+                    ? 'Segue a grade completa de horários das turmas para o semestre ' + getSemester() + '.'
+                    : 'Segue a grade completa de horários de todos os professores para o semestre ' + getSemester() + '.',
                 files: [file]
             });
             notify('PDF com a grade completa compartilhado.', 'success');
@@ -9340,17 +9420,23 @@
     function printSchedulePdf() {
         const type = pdfExportType;
         const entityId = pdfExportId;
-        const allClasses = type === 'turma' && entityId === 'todas';
+        const allEntities = entityId === 'todas';
         const collection = type === 'turma' ? KEYS.turmas : KEYS.professores;
-        const entity = allClasses ? null : findById(collection, entityId);
-        if (!allClasses && !entity) throw new Error('Selecione uma turma ou professor válido para gerar o PDF.');
+        const entity = allEntities ? null : findById(collection, entityId);
+        if (!allEntities && !entity) throw new Error('Selecione uma turma ou professor válido para gerar o PDF.');
         const semester = getSemester();
         const state = readSimulation(semester);
         const slots = getGradeScheduleSlots(state);
-        const entities = allClasses
-            ? activeRecords(KEYS.turmas, ['ativa', 'ativo'])
+        const entities = allEntities
+            ? (type === 'turma'
+                ? activeRecords(KEYS.turmas, ['ativa', 'ativo'])
+                : activeRecords(KEYS.professores, ['ativo']))
             : [entity];
-        if (!entities.length) throw new Error('Não há turmas ativas para incluir no PDF.');
+        if (!entities.length) {
+            throw new Error(type === 'turma'
+                ? 'Não há turmas ativas para incluir no PDF.'
+                : 'Não há professores ativos para incluir no PDF.');
+        }
         const effectiveAssignments = getCurrentGradeAssignments(state.assignments || [], semester);
         const sections = entities.map(function (item) {
             const assignments = effectiveAssignments.filter(function (assignment) {
@@ -9367,9 +9453,11 @@
                 '<footer class="pdf-footer">' + assignments.length + ' aula(s) na grade</footer></section>';
         }).join('');
         const heading = type === 'turma'
-            ? (allClasses ? 'Grades semanais das turmas' : 'Grade semanal da turma')
-            : 'Horários do professor';
-        const titleName = allClasses ? 'Todas as turmas' : entity.nome;
+            ? (allEntities ? 'Grades semanais das turmas' : 'Grade semanal da turma')
+            : (allEntities ? 'Horários de todos os professores' : 'Horários do professor');
+        const titleName = allEntities
+            ? (type === 'turma' ? 'Todas as turmas' : 'Todos os professores')
+            : entity.nome;
         const printWindow = window.open('', '_blank');
         if (!printWindow) throw new Error('O navegador bloqueou a janela do PDF. Permita pop-ups para este site e tente novamente.');
         printWindow.addEventListener('load', function () {
@@ -9727,6 +9815,7 @@
                 render();
             }
             else if (action === 'toggle-laboratory-pending-panel') {
+                if (laboratoryPendingDragMoved) return;
                 laboratoryPendingCollapsed = !laboratoryPendingCollapsed;
                 render();
             }
