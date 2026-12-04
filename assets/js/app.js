@@ -256,6 +256,7 @@
     let laboratoryPendingCollapsed = false;
     let laboratoryPendingPosition = null;
     let laboratoryPendingDragMoved = false;
+    let laboratoryDisciplineIssueFilter = '';
     const laboratoryPendingFilters = { professores: '', turmas: '', disciplinas: '' };
     let reportTeacherRankingCollapsed = true;
     let workloadTeacherFilter = '';
@@ -3719,7 +3720,7 @@
                         : turmaAssignments.length > demand ? '<span class="badge text-bg-info">Excedente</span>'
                             : '<span class="badge text-bg-success">Completa</span>';
             const classSummary = teacherId ? turmaAssignments.length + ' aula(s) do professor' : turmaAssignments.length + ' / ' + demand + ' aula(s)';
-            return '<section class="card grade-class-card"><div class="card-header d-flex justify-content-between align-items-center gap-2 flex-wrap">' +
+            return '<section class="card grade-class-card" data-class-id="' + h(turma.id) + '"><div class="card-header d-flex justify-content-between align-items-center gap-2 flex-wrap">' +
                 '<strong>' + h(turma.nome) + '</strong><span class="small text-muted">' + classSummary + '</span>' + status + '</div>' +
                 '<div class="card-body">' + renderWeeklyGrid(
                     slots, turmaAssignments, turma.id, editable, protections, allowProtection,
@@ -6377,6 +6378,7 @@
                 ) || 0;
                 if (allocated !== demand.aulas_semanais) {
                     byClass.push({
+                        turma_id: turma.id,
                         turma: turma.nome,
                         allocated: allocated,
                         planned: demand.aulas_semanais
@@ -6473,7 +6475,13 @@
     }
 
     function renderLaboratoryCoverageTab(rows, dimension) {
-        if (!rows.length) return '<div class="laboratory-tab-empty">Não há turmas ou disciplinas com dados para comparar neste semestre.</div>';
+        if (!rows.length) {
+            return '<div class="laboratory-tab-empty">' +
+                (dimension === 'disciplinas'
+                    ? 'Nenhuma disciplina corresponde aos filtros atuais.'
+                    : 'Não há turmas com dados para comparar neste semestre.') +
+                '</div>';
+        }
         return '<ul class="laboratory-pending-list">' + rows.map(function (row) {
             const deficit = row.pending;
             const excess = row.excess;
@@ -6486,9 +6494,13 @@
                 ? '<div class="laboratory-coverage-breakdown"><strong>Por turma:</strong>' +
                 row.byClass.map(function (item) {
                     const classPending = Math.max(0, item.planned - item.allocated);
-                    return '<span>' + h(item.turma) + ': ' + item.allocated + ' / ' + item.planned +
-                        (classPending ? ' · faltam ' + classPending : item.allocated > item.planned ? ' · excedente ' + (item.allocated - item.planned) : '') +
-                        '</span>';
+                    const detail = h(item.turma) + ': ' + item.allocated + ' / ' + item.planned +
+                        (classPending
+                            ? ' · faltam ' + classPending
+                            : ' · excedente ' + (item.allocated - item.planned));
+                    return '<button class="laboratory-coverage-class-link" type="button" data-action="laboratory-filter-class" data-class-id="' +
+                        h(item.turma_id) + '" title="Ver a grade desta turma">' + detail +
+                        '<i class="bi bi-box-arrow-up-right" aria-hidden="true"></i></button>';
                 }).join('') + '</div>'
                 : '';
             return '<li class="laboratory-coverage-item"><div class="laboratory-coverage-heading"><strong>' +
@@ -6587,15 +6599,28 @@
                 return '<option value="' + h(option.id) + '"' +
                     (String(option.id) === String(selectedFilter) ? ' selected' : '') + '>' + h(option.name) + '</option>';
             }).join('') + '</select>' + clearFilterButton + '</div></div>';
+        const disciplineIssueFilterControl = laboratoryPendingTab === 'disciplinas'
+            ? '<div class="laboratory-pending-filter"><label for="laboratory-discipline-issue-filter"><i class="bi bi-exclamation-circle" aria-hidden="true"></i> Filtrar por pendências</label>' +
+            '<select class="form-select form-select-sm" id="laboratory-discipline-issue-filter">' +
+            '<option value=""' + (laboratoryDisciplineIssueFilter === '' ? ' selected' : '') + '>Pendências e excedentes</option>' +
+            '<option value="pending"' + (laboratoryDisciplineIssueFilter === 'pending' ? ' selected' : '') + '>Somente pendências</option>' +
+            '<option value="excess"' + (laboratoryDisciplineIssueFilter === 'excess' ? ' selected' : '') + '>Somente excedentes</option>' +
+            '</select></div>'
+            : '';
         const filteredPending = laboratoryPendingTab === 'professores' && selectedFilter
             ? pending.filter(function (assignment) { return String(assignment.professor_id) === String(selectedFilter); })
             : pending;
         const filteredClasses = laboratoryPendingTab === 'turmas' && selectedFilter
             ? analysis.classes.filter(function (row) { return String(row.id) === String(selectedFilter); })
             : analysis.classes;
-        const filteredDisciplines = laboratoryPendingTab === 'disciplinas' && selectedFilter
+        let filteredDisciplines = laboratoryPendingTab === 'disciplinas' && selectedFilter
             ? analysis.disciplines.filter(function (row) { return String(row.id) === String(selectedFilter); })
             : analysis.disciplines;
+        if (laboratoryDisciplineIssueFilter === 'pending') {
+            filteredDisciplines = filteredDisciplines.filter(function (row) { return row.pending > 0; });
+        } else if (laboratoryDisciplineIssueFilter === 'excess') {
+            filteredDisciplines = filteredDisciplines.filter(function (row) { return row.excess > 0; });
+        }
         const content = laboratoryPendingTab === 'professores'
             ? renderLaboratoryTeacherTab(laboratory, filteredPending, analysis)
             : laboratoryPendingTab === 'turmas'
@@ -6622,7 +6647,7 @@
             ' aula(s) no rascunho · confira as diferenças por professor, turma ou disciplina.</p>' +
             (classFilter ? '<div class="mb-2">' + classFilter + '</div>' : '') +
             '<div class="laboratory-pending-tabs" role="tablist" aria-label="Dimensão da situação da grade">' + tabs + '</div>' +
-            filterControl +
+            filterControl + disciplineIssueFilterControl +
             '<div id="laboratory-tab-content" class="laboratory-pending-content" role="tabpanel" aria-labelledby="laboratory-tab-' +
             laboratoryPendingTab + '">' + content + '</div></aside>';
     }
@@ -9808,7 +9833,17 @@
                 gradeDisciplineFilter = '';
                 gradeTeacherFilter = '';
                 gradeProtectionFilter = '';
+                gradeCompletionFilter = '';
+                gradeScheduleCollapsed = false;
                 render();
+                const classCard = Array.from(document.querySelectorAll('.grade-class-card')).find(function (card) {
+                    return card.dataset.classId === String(button.dataset.classId || '');
+                });
+                if (classCard) {
+                    classCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    classCard.classList.add('laboratory-class-highlight');
+                    window.setTimeout(function () { classCard.classList.remove('laboratory-class-highlight'); }, 2200);
+                }
             }
             else if (action === 'laboratory-clear-class-filter') {
                 gradeTurmaFilter = '';
@@ -10064,6 +10099,13 @@
             updatePreGenerationInjectionOptions(event.target.form);
         } else if (event.target.classList.contains('record-filter-control')) {
             applyRecordFilters();
+        } else if (event.target.id === 'laboratory-discipline-issue-filter') {
+            if (!['', 'pending', 'excess'].includes(event.target.value)) {
+                console.error('Filtro inválido para as pendências das disciplinas:', event.target.value);
+                return;
+            }
+            laboratoryDisciplineIssueFilter = event.target.value;
+            render();
         } else if (event.target.id === 'laboratory-pending-filter') {
             const tab = event.target.dataset.tab;
             if (!Object.prototype.hasOwnProperty.call(laboratoryPendingFilters, tab)) {
