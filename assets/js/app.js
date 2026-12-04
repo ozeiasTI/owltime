@@ -1001,7 +1001,7 @@
             title: 'Demandas das turmas', icon: 'bi-journal-plus', key: KEYS.demandas, module: 'TurmaDisciplina',
             fields: [
                 { name: 'turma_id', label: 'Turma', type: 'select', optionsFrom: 'turmas', required: true },
-                { name: 'disciplina_id', label: 'Disciplina', type: 'select', optionsFrom: 'disciplinas', required: true },
+                { name: 'disciplina_id', label: 'Disciplina', type: 'select', optionsFrom: 'disciplinas', includeCourse: true, required: true },
                 { name: 'aulas_semanais', label: 'Aulas por semana', type: 'number', min: 1, required: true, defaultValue: 1 }
             ],
             columns: [
@@ -1011,7 +1011,16 @@
                     return h(turma && (turma.curso_nome || nameById(KEYS.cursos, turma.curso_id || id, '—')));
                 }],
                 ['disciplina_id', 'Disciplina', function (id) {
-                    return '<span class="demand-discipline"><i style="--demand-color:' + subjectColor(id) + '"></i>' + h(nameById(KEYS.disciplinas, id)) + '</span>';
+                    const discipline = findById(KEYS.disciplinas, id);
+                    const disciplineName = discipline ? discipline.nome : nameById(KEYS.disciplinas, id);
+                    const course = discipline
+                        ? discipline.curso_id
+                            ? nameById(KEYS.cursos, discipline.curso_id, discipline.curso_nome || '')
+                            : discipline.curso_nome || ''
+                        : '';
+                    return '<span class="demand-discipline"><i style="--demand-color:' + subjectColor(id) + '"></i><span>' +
+                        h(disciplineName) + (course ? '<small class="d-block text-muted"> - ' + h(course) + '</small>' : '') +
+                        '</span></span>';
                 }],
                 ['aulas_semanais', 'Aulas/semana', demandQuantityBadge],
                 ['semestre_letivo', 'Semestre']
@@ -3299,6 +3308,10 @@
             if (!value) return 'Dia todo';
             const slot = findById(KEYS.horarios, value);
             return slot ? slot.dia_semana + ' · ' + slot.hora_inicio + '–' + slot.hora_fim : 'Horário ' + value;
+        }
+        if (route === 'vinculos' && name === 'disciplina_id') {
+            const discipline = findById(KEYS.disciplinas, value);
+            return discipline ? disciplineCourseLabel(discipline) : 'Disciplina ' + value;
         }
         const idLookups = {
             curso_id: KEYS.cursos,
