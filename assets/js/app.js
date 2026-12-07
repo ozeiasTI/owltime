@@ -3703,23 +3703,30 @@
         return '<div class="table-responsive"><table class="table table-bordered align-middle grade-table mb-0">' + header + '<tbody>' + body + '</tbody></table></div>';
     }
 
-    function renderClassSchedules(turmas, slots, assignments, editable, teacherId, protections, allowProtection, allowInjection, injectionProtections, injectionAssignments) {
+    function renderClassSchedules(turmas, slots, assignments, editable, teacherId, protections, allowProtection, allowInjection, injectionProtections, injectionAssignments, showProtectionMarksOnly) {
         if (!turmas.length) return '<div class="empty-state"><i class="bi bi-people"></i>Cadastre turmas ativas para montar as grades.</div>';
         if (!slots.length) return '<div class="empty-state"><i class="bi bi-calendar-x"></i>Cadastre os horários de aula para montar as grades.</div>';
         const cards = turmas.map(function (turma) {
             const turmaAssignments = assignments.filter(function (item) { return String(item.turma_id) === String(turma.id); });
             const demand = getDemandsForClass(turma.id).reduce(function (sum, item) { return sum + item.aulas_semanais; }, 0);
             const pending = Math.max(0, demand - turmaAssignments.length);
+            const classProtectionCount = (protections || []).filter(function (protection) {
+                return String(protection.turma_id) === String(turma.id);
+            }).length;
             const injectionClassAssignments = (injectionAssignments || assignments).filter(function (item) {
                 return String(item.turma_id) === String(turma.id);
             });
             const injectionPending = Math.max(0, demand - injectionClassAssignments.length);
-            const status = teacherId ? '<span class="badge text-bg-info">Professor filtrado</span>'
+            const status = showProtectionMarksOnly
+                ? '<span class="badge text-bg-info">' + h(gradeProtectionTypeLabel({ tipo_marcacao: gradeProtectionFilter })) + '</span>'
+                : teacherId ? '<span class="badge text-bg-info">Professor filtrado</span>'
                 : !demand ? '<span class="badge text-bg-secondary">Sem demanda</span>'
                     : pending ? '<span class="badge text-bg-warning">' + pending + ' pendente(s)</span>'
                         : turmaAssignments.length > demand ? '<span class="badge text-bg-info">Excedente</span>'
                             : '<span class="badge text-bg-success">Completa</span>';
-            const classSummary = teacherId ? turmaAssignments.length + ' aula(s) do professor' : turmaAssignments.length + ' / ' + demand + ' aula(s)';
+            const classSummary = showProtectionMarksOnly
+                ? classProtectionCount + (classProtectionCount === 1 ? ' marcação' : ' marcações')
+                : teacherId ? turmaAssignments.length + ' aula(s) do professor' : turmaAssignments.length + ' / ' + demand + ' aula(s)';
             return '<section class="card grade-class-card" data-class-id="' + h(turma.id) + '"><div class="card-header d-flex justify-content-between align-items-center gap-2 flex-wrap">' +
                 '<strong>' + h(turma.nome) + '</strong><span class="small text-muted">' + classSummary + '</span>' + status + '</div>' +
                 '<div class="card-body">' + renderWeeklyGrid(
@@ -4911,33 +4918,46 @@
         if (gradeTeacherFilter && !teachers.some(function (teacher) { return String(teacher.id) === String(gradeTeacherFilter); })) gradeTeacherFilter = '';
         const selectedTurma = courseTurmas.find(function (turma) { return String(turma.id) === String(gradeTurmaFilter); }) ||
             courseTurmas.find(function (turma) { return String(turma.id) === String(state.activeTurmaId); }) || courseTurmas[0];
-        const pdfRecords = pdfExportType === 'turma'
-            ? activeRecords(KEYS.turmas, ['ativa', 'ativo'])
-            : activeRecords(KEYS.professores, ['ativo']);
+        const protectedScheduleRecords = getGradeProtections(semester).filter(function (protection) {
+            return gradeProtectionType(protection) === 'peculiaridade';
+        });
+        const protectedClassIds = new Set(protectedScheduleRecords.map(function (protection) {
+            return String(protection.turma_id);
+        }));
+        const isProtectedScheduleExport = pdfExportType === 'protegidos';
+        const pdfRecords = pdfExportType === 'professor'
+            ? activeRecords(KEYS.professores, ['ativo'])
+            : activeRecords(KEYS.turmas, ['ativa', 'ativo']).filter(function (turma) {
+                return !isProtectedScheduleExport || protectedClassIds.has(String(turma.id));
+            });
         if (pdfExportId && pdfExportId !== 'todas' && !pdfRecords.some(function (item) { return String(item.id) === String(pdfExportId); })) pdfExportId = '';
         if (!pdfExportId && pdfRecords.length) pdfExportId = String(pdfRecords[0].id);
         const pdfExportControls = !editable
-            ? '<div class="d-flex flex-wrap align-items-end gap-2 no-print"><div><label class="form-label mb-1" for="pdf-export-type">Exportar por</label><select class="form-select form-select-sm" id="pdf-export-type"><option value="turma"' + (pdfExportType === 'turma' ? ' selected' : '') + '>Turma</option><option value="professor"' + (pdfExportType === 'professor' ? ' selected' : '') + '>Professor</option></select></div>' +
-            '<div><label class="form-label mb-1" for="pdf-export-entity">' + (pdfExportType === 'turma' ? 'Turma' : 'Professor') + '</label><select class="form-select form-select-sm" id="pdf-export-entity">' +
+            ? '<div class="d-flex flex-wrap align-items-end gap-2 no-print"><div><label class="form-label mb-1" for="pdf-export-type">Exportar por</label><select class="form-select form-select-sm" id="pdf-export-type"><option value="turma"' + (pdfExportType === 'turma' ? ' selected' : '') + '>Turma</option><option value="professor"' + (pdfExportType === 'professor' ? ' selected' : '') + '>Professor</option><option value="protegidos"' + (isProtectedScheduleExport ? ' selected' : '') + '>Horários protegidos</option></select></div>' +
+            '<div><label class="form-label mb-1" for="pdf-export-entity">' + (pdfExportType === 'professor' ? 'Professor' : 'Turma') + '</label><select class="form-select form-select-sm" id="pdf-export-entity">' +
             '<option value="todas"' + (pdfExportId === 'todas' ? ' selected' : '') + '>' +
-                (pdfExportType === 'turma' ? 'Todas as turmas' : 'Todos os professores') + '</option>' +
+                (pdfExportType === 'professor' ? 'Todos os professores' : isProtectedScheduleExport ? 'Todas as turmas com horários protegidos' : 'Todas as turmas') + '</option>' +
             (pdfRecords.length ? pdfRecords.map(function (item) {
                 return '<option value="' + h(item.id) + '"' + (String(item.id) === pdfExportId ? ' selected' : '') + '>' + h(item.nome) + '</option>';
             }).join('') : '<option value="">Nenhum registro cadastrado</option>') + '</select></div>' +
             '<button class="btn btn-sm btn-danger" type="button" data-action="print-schedule-pdf"' + (pdfRecords.length ? '' : ' disabled') + '><i class="bi bi-file-earmark-pdf me-1"></i>Gerar PDF</button>' +
             '<button class="btn btn-sm btn-outline-primary" type="button" data-action="export-individual-schedule-csv"' +
-            (pdfRecords.length && pdfExportId !== 'todas' ? '' : ' disabled') + '><i class="bi bi-filetype-csv me-1"></i>Baixar CSV individual</button>' +
+            (!isProtectedScheduleExport && pdfRecords.length && pdfExportId !== 'todas' ? '' : ' disabled') + '><i class="bi bi-filetype-csv me-1"></i>Baixar CSV individual</button>' +
             '<button class="btn btn-sm btn-danger" type="button" data-action="download-individual-schedule-pdf"' +
-            (pdfRecords.length && pdfExportId !== 'todas' ? '' : ' disabled') + '><i class="bi bi-file-earmark-pdf me-1"></i>Baixar PDF individual</button>' +
+            (!isProtectedScheduleExport && pdfRecords.length && pdfExportId !== 'todas' ? '' : ' disabled') + '><i class="bi bi-file-earmark-pdf me-1"></i>Baixar PDF individual</button>' +
             '<button class="btn btn-sm btn-outline-primary" type="button" data-action="share-individual-schedule-pdf"' +
-            (pdfRecords.length && pdfExportId !== 'todas' ? '' : ' disabled') + '><i class="bi bi-share me-1"></i>Compartilhar PDF</button>' +
+            (!isProtectedScheduleExport && pdfRecords.length && pdfExportId !== 'todas' ? '' : ' disabled') + '><i class="bi bi-share me-1"></i>Compartilhar PDF</button>' +
             (pdfExportId === 'todas'
                 ? '<button class="btn btn-sm btn-outline-primary" type="button" data-action="share-complete-schedule-pdf"' +
-                (pdfRecords.length ? '' : ' disabled') + '><i class="bi bi-collection me-1"></i>Compartilhar todos</button>'
+                (!isProtectedScheduleExport && pdfRecords.length ? '' : ' disabled') + '><i class="bi bi-collection me-1"></i>Compartilhar todos</button>'
                 : '') +
             '<button class="btn btn-sm btn-outline-secondary" type="button" data-action="share-individual-schedule"' +
-            (pdfRecords.length && pdfExportId !== 'todas' ? '' : ' disabled') + '><i class="bi bi-share me-1"></i>Compartilhar resumo</button></div>' +
-            '<p class="form-text no-print mb-0">PDFs individuais ou a grade completa de todas as turmas/todos os professores podem ser enviados como arquivo pelo menu de compartilhamento do dispositivo. O Owltime mantém os dados localmente; publicação por link requer um serviço externo.</p>'
+            (!isProtectedScheduleExport && pdfRecords.length && pdfExportId !== 'todas' ? '' : ' disabled') + '><i class="bi bi-share me-1"></i>Compartilhar resumo</button></div>' +
+            '<p class="form-text no-print mb-0">' +
+            (isProtectedScheduleExport
+                ? 'A lista e o PDF incluem somente turmas com peculiaridades protegidas neste semestre.'
+                : 'PDFs individuais ou a grade completa de todas as turmas/todos os professores podem ser enviados como arquivo pelo menu de compartilhamento do dispositivo. O Owltime mantém os dados localmente; publicação por link requer um serviço externo.') +
+            '</p>'
             : '';
         const courseFilter = '<div class="grade-filter"><label class="form-label mb-1" for="grade-course-filter">Filtrar curso</label><select class="form-select" id="grade-course-filter">' +
             '<option value="">Todos os cursos</option>' +
@@ -5005,13 +5025,22 @@
                 (!gradeProtectionFilter || protectionClassIds.has(String(turma.id))) &&
                 (!gradeTurmaFilter || String(turma.id) === String(gradeTurmaFilter)) &&
                 (!effectiveCompletionFilter || completionClassIds.has(String(turma.id))) &&
+            (!gradeDisciplineFilter || filteredAssignments.some(function (assignment) {
+                return String(assignment.turma_id) === String(turma.id);
+            })) &&
                 (!gradeTeacherFilter || filteredAssignments.some(function (assignment) {
                     return String(assignment.turma_id) === String(turma.id);
                 }));
         });
         const canInjectManual = !editable && !state.qdpInfo && !state.lastGenerationReport &&
             !hasNonInjectionAssignments(assignments);
-        const scheduleDescription = editable
+        const showProtectionMarksOnly = Boolean(gradeProtectionFilter && !editable);
+        const protectionFilterLabel = showProtectionMarksOnly
+            ? gradeProtectionTypeLabel({ tipo_marcacao: gradeProtectionFilter })
+            : '';
+        const scheduleDescription = showProtectionMarksOnly
+            ? 'Exibindo somente horários marcados como ' + protectionFilterLabel.toLocaleLowerCase('pt-BR') + '.'
+            : editable
             ? 'Arraste aulas para horários vazios, clique em uma aula para editar ou em um horário vazio para adicionar.'
             : canInjectManual
                 ? 'Clique com o botão esquerdo em um horário vazio para injetar aula; use o botão direito para evento ou peculiaridade.'
@@ -5025,24 +5054,36 @@
                 '</button></div><div id="grade-schedule-content" class="card-body p-2 data-section-content"' + (gradeScheduleCollapsed ? ' hidden' : '') + '>' +
                 content + '</div></section>';
         }
-        const scheduleView = gradeDisciplineFilter
+        const scheduleAssignments = showProtectionMarksOnly ? [] : filteredAssignments;
+        const scheduleView = showProtectionMarksOnly
+                ? !selectedFilterTurma
+                    ? collapsibleSchedule('Horários marcados: ' + protectionFilterLabel, scheduleDescription,
+                        !visibleTurmas.length
+                            ? '<div class="empty-state"><i class="bi bi-funnel"></i>Nenhuma turma corresponde aos filtros selecionados.</div>'
+                            : renderClassSchedules(visibleTurmas, slots, scheduleAssignments, editable, gradeTeacherFilter, matchingProtections, false, false, protections, assignments, true))
+                    : collapsibleSchedule('Horários marcados: ' + protectionFilterLabel + ' · ' + (selectedFilterTurma.nome || ''),
+                        scheduleDescription,
+                        !visibleTurmas.length
+                            ? '<div class="empty-state"><i class="bi bi-funnel"></i>Nenhuma turma corresponde aos filtros selecionados.</div>'
+                            : renderClassSchedules(visibleTurmas, slots, scheduleAssignments, editable, gradeTeacherFilter, matchingProtections, false, false, protections, assignments, true))
+                : gradeDisciplineFilter
             ? collapsibleSchedule('Disciplina por professor',
                 h(nameById(KEYS.disciplinas, gradeDisciplineFilter, 'Disciplina')) +
                 (selectedCourse ? ' · ' + h(selectedCourse.nome) : '') +
                 (selectedFilterTurma ? ' · ' + h(selectedFilterTurma.nome) : ' · todas as turmas') +
                 (gradeTeacherFilter ? ' · ' + h(nameById(KEYS.professores, gradeTeacherFilter, 'Professor')) : '') +
                 (editable ? ' · clique em uma aula para editar' : ''),
-                renderDisciplineTeacherSchedules(slots, filteredAssignments, gradeDisciplineFilter, gradeTurmaFilter, teachers, editable, matchingProtections))
+                    renderDisciplineTeacherSchedules(slots, scheduleAssignments, gradeDisciplineFilter, gradeTurmaFilter, teachers, editable, matchingProtections))
             : !selectedFilterTurma
                 ? collapsibleSchedule(selectedCourse ? 'Grade do curso ' + (selectedCourse.nome || '') : 'Grade de todas as turmas', scheduleDescription,
                     (gradeCourseFilter || gradeProtectionFilter || gradeTeacherFilter || effectiveCompletionFilter) && !visibleTurmas.length
                         ? '<div class="empty-state"><i class="bi bi-funnel"></i>Nenhuma aula corresponde aos filtros selecionados.</div>'
-                        : renderClassSchedules(visibleTurmas, slots, filteredAssignments, editable, gradeTeacherFilter, matchingProtections, !editable, canInjectManual, protections, assignments))
+                            : renderClassSchedules(visibleTurmas, slots, scheduleAssignments, editable, gradeTeacherFilter, matchingProtections, !editable, canInjectManual, protections, assignments))
                 : collapsibleSchedule('Grade da turma ' + (selectedFilterTurma.nome || ''),
                     scheduleDescription,
                     (gradeCourseFilter || gradeProtectionFilter || gradeTeacherFilter || effectiveCompletionFilter) && !visibleTurmas.length
                         ? '<div class="empty-state"><i class="bi bi-funnel"></i>Nenhuma aula corresponde aos filtros selecionados.</div>'
-                        : renderClassSchedules(visibleTurmas, slots, filteredAssignments, editable, gradeTeacherFilter, matchingProtections, !editable, canInjectManual, protections, assignments));
+                        : renderClassSchedules(visibleTurmas, slots, scheduleAssignments, editable, gradeTeacherFilter, matchingProtections, !editable, canInjectManual, protections, assignments));
         const gradeEditing = state.assignments.find(function (item) { return String(item.id) === String(gradeEditingId); }) || null;
         const manual = editable ? renderManualAssignment(selectedTurma, slots, gradeEditing, gradeFocusDay, gradeFocusSlotId) : '';
         const workload = editable ? '' : renderTeacherWorkload(readRecords(KEYS.professores), assignments);
@@ -9442,8 +9483,8 @@
         });
     }
 
-    function printSchedulePdf() {
-        const type = pdfExportType;
+    function printSchedulePdf(protectedOnly) {
+        const type = protectedOnly ? 'turma' : pdfExportType;
         const entityId = pdfExportId;
         const allEntities = entityId === 'todas';
         const collection = type === 'turma' ? KEYS.turmas : KEYS.professores;
@@ -9452,36 +9493,58 @@
         const semester = getSemester();
         const state = readSimulation(semester);
         const slots = getGradeScheduleSlots(state);
+        const protections = protectedOnly
+            ? getGradeProtections(semester).filter(function (protection) {
+                return gradeProtectionType(protection) === 'peculiaridade';
+            })
+            : getGradeProtections(semester);
         const entities = allEntities
             ? (type === 'turma'
                 ? activeRecords(KEYS.turmas, ['ativa', 'ativo'])
                 : activeRecords(KEYS.professores, ['ativo']))
             : [entity];
-        if (!entities.length) {
+        const exportEntities = protectedOnly
+            ? entities.filter(function (item) {
+                return protections.some(function (protection) {
+                    return String(protection.turma_id) === String(item.id);
+                });
+            })
+            : entities;
+        if (!exportEntities.length) {
+            if (protectedOnly) throw new Error('Não há turmas com horários protegidos para incluir no PDF.');
             throw new Error(type === 'turma'
                 ? 'Não há turmas ativas para incluir no PDF.'
                 : 'Não há professores ativos para incluir no PDF.');
         }
         const effectiveAssignments = getCurrentGradeAssignments(state.assignments || [], semester);
-        const sections = entities.map(function (item) {
-            const assignments = effectiveAssignments.filter(function (assignment) {
+        const sections = exportEntities.map(function (item) {
+            const assignments = protectedOnly ? [] : effectiveAssignments.filter(function (assignment) {
                 return type === 'turma'
                     ? String(assignment.turma_id) === String(item.id)
                     : String(assignment.professor_id) === String(item.id);
             });
-            const grid = renderWeeklyGrid(
-                slots, assignments, type === 'turma' ? item.id : null, false,
-                type === 'turma' ? getGradeProtections(semester) : []
-            );
+            const classProtections = type === 'turma'
+                ? protections.filter(function (protection) { return String(protection.turma_id) === String(item.id); })
+                : [];
+            const grid = protectedOnly && !classProtections.length
+                ? '<div class="empty-state">Nenhum horário protegido cadastrado para esta turma neste semestre.</div>'
+                : renderWeeklyGrid(
+                    slots, assignments, type === 'turma' ? item.id : null, false,
+                    type === 'turma' ? protections : []
+                );
             const sectionTitle = type === 'turma' ? item.nome : item.nome;
             return '<section class="pdf-schedule-section"><h2>' + h(sectionTitle) + '</h2>' + grid +
-                '<footer class="pdf-footer">' + assignments.length + ' aula(s) na grade</footer></section>';
+                '<footer class="pdf-footer">' + (protectedOnly
+                    ? classProtections.length + (classProtections.length === 1 ? ' horário protegido' : ' horários protegidos')
+                    : assignments.length + ' aula(s) na grade') + '</footer></section>';
         }).join('');
-        const heading = type === 'turma'
-            ? (allEntities ? 'Grades semanais das turmas' : 'Grade semanal da turma')
-            : (allEntities ? 'Horários de todos os professores' : 'Horários do professor');
+        const heading = protectedOnly
+            ? (allEntities ? 'Horários protegidos das turmas' : 'Horários protegidos da turma')
+            : type === 'turma'
+                ? (allEntities ? 'Grades semanais das turmas' : 'Grade semanal da turma')
+                : (allEntities ? 'Horários de todos os professores' : 'Horários do professor');
         const titleName = allEntities
-            ? (type === 'turma' ? 'Todas as turmas' : 'Todos os professores')
+            ? (protectedOnly ? 'Turmas com horários protegidos' : type === 'turma' ? 'Todas as turmas' : 'Todos os professores')
             : entity.nome;
         const printWindow = window.open('', '_blank');
         if (!printWindow) throw new Error('O navegador bloqueou a janela do PDF. Permita pop-ups para este site e tente novamente.');
@@ -9962,7 +10025,7 @@
                 render();
             }
             else if (action === 'export-csv') exportGradeCsv();
-            else if (action === 'print-schedule-pdf') printSchedulePdf();
+            else if (action === 'print-schedule-pdf') printSchedulePdf(pdfExportType === 'protegidos');
             else if (action === 'export-individual-schedule-csv') exportIndividualScheduleCsv();
             else if (action === 'download-individual-schedule-pdf') {
                 downloadIndividualSchedulePdf().catch(function (error) {
@@ -10206,7 +10269,7 @@
             if (isXlsx) reader.readAsArrayBuffer(file);
             else reader.readAsText(file, 'UTF-8');
         } else if (event.target.id === 'pdf-export-type') {
-            pdfExportType = event.target.value === 'professor' ? 'professor' : 'turma';
+            pdfExportType = ['professor', 'protegidos'].includes(event.target.value) ? event.target.value : 'turma';
             pdfExportId = '';
             render();
         } else if (event.target.id === 'pdf-export-entity') {
