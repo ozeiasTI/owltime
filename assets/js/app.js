@@ -248,6 +248,8 @@
     let gradeTeacherFilter = '';
     let gradeProtectionFilter = '';
     let gradeCompletionFilter = '';
+    let gradeFilterFabPosition = null;
+    let gradeFilterFabDragMoved = false;
     let gradeScheduleCollapsed = false;
     let workloadPanelCollapsed = false;
     let gradeLegendCollapsed = true;
@@ -3649,6 +3651,14 @@
                     return String(item.horario_id) === String(slot.id) && String(item.dia_semana) === day &&
                         (!turmaId || String(item.turma_id) === String(turmaId));
                 });
+                const hasHiddenAssignment = Boolean(editable && turmaId && allAssignments.some(function (item) {
+                    return String(item.turma_id) === String(turmaId) &&
+                        String(item.dia_semana) === String(day) &&
+                        String(item.horario_id) === String(slot.id) &&
+                        !atSlot.some(function (visibleAssignment) {
+                            return String(visibleAssignment.id) === String(item.id);
+                        });
+                }));
                 const blockedInjectionSlot = allowInjection && (
                     allSlotProtections.some(function (item) {
                         return String(item.turma_id) === String(turmaId) &&
@@ -3674,7 +3684,9 @@
                                 ? 'Horário reservado'
                                 : 'Horário protegido') +
                         (allowProtection && protection.tipo_marcacao !== 'sort' ? ' · botão direito para alterar' : '') + '</small></div>'
-                        : editable && turmaId
+                        : hasHiddenAssignment
+                            ? '<span class="grade-protection-hint">Ocupado por aula fora do filtro</span>'
+                            : editable && turmaId
                             ? '<button class="grade-empty" type="button" data-action="select-slot" data-class-id="' + h(turmaId) + '" data-day="' + h(day) + '" data-slot-id="' + h(slot.id) + '" aria-label="Adicionar aula em ' + h(day) + ' às ' + h(slot.hora_inicio) + '"></button>'
                             : allowInjection && turmaId && !slot.especial && !blockedInjectionSlot
                                 ? '<span class="grade-empty grade-injection-hint" title="Clique para escolher uma aula e um professor">Clique para injetar aula</span>'
@@ -3720,13 +3732,16 @@
             const status = showProtectionMarksOnly
                 ? '<span class="badge text-bg-info">' + h(gradeProtectionTypeLabel({ tipo_marcacao: gradeProtectionFilter })) + '</span>'
                 : teacherId ? '<span class="badge text-bg-info">Professor filtrado</span>'
+                : gradeDisciplineFilter ? '<span class="badge text-bg-info">Disciplina filtrada</span>'
                 : !demand ? '<span class="badge text-bg-secondary">Sem demanda</span>'
                     : pending ? '<span class="badge text-bg-warning">' + pending + ' pendente(s)</span>'
                         : turmaAssignments.length > demand ? '<span class="badge text-bg-info">Excedente</span>'
                             : '<span class="badge text-bg-success">Completa</span>';
             const classSummary = showProtectionMarksOnly
                 ? classProtectionCount + (classProtectionCount === 1 ? ' marcação' : ' marcações')
-                : teacherId ? turmaAssignments.length + ' aula(s) do professor' : turmaAssignments.length + ' / ' + demand + ' aula(s)';
+                : teacherId ? turmaAssignments.length + ' aula(s) do professor'
+                    : gradeDisciplineFilter ? turmaAssignments.length + ' aula(s) da disciplina filtrada'
+                        : turmaAssignments.length + ' / ' + demand + ' aula(s)';
             return '<section class="card grade-class-card" data-class-id="' + h(turma.id) + '"><div class="card-header d-flex justify-content-between align-items-center gap-2 flex-wrap">' +
                 '<strong>' + h(turma.nome) + '</strong><span class="small text-muted">' + classSummary + '</span>' + status + '</div>' +
                 '<div class="card-body">' + renderWeeklyGrid(
@@ -4972,7 +4987,7 @@
         const disciplineFilter = '<div class="grade-filter"><label class="form-label mb-1" for="grade-discipline-filter">Filtrar disciplina</label><select class="form-select" id="grade-discipline-filter">' +
             '<option value="">Todas as disciplinas · visão por turma</option>' +
             disciplines.map(function (discipline) {
-                return '<option value="' + h(discipline.id) + '"' + (String(gradeDisciplineFilter) === String(discipline.id) ? ' selected' : '') + '>' + h(discipline.nome) + '</option>';
+                return '<option value="' + h(discipline.id) + '"' + (String(gradeDisciplineFilter) === String(discipline.id) ? ' selected' : '') + '>' + h(disciplineCourseLabel(discipline)) + '</option>';
             }).join('') + '</select></div>';
         const teacherFilter = '<div class="grade-filter"><label class="form-label mb-1" for="grade-teacher-filter">Filtrar professor</label><select class="form-select" id="grade-teacher-filter">' +
             '<option value="">Todos os professores</option>' +
@@ -4990,6 +5005,24 @@
             '<option value="complete"' + (effectiveCompletionFilter === 'complete' ? ' selected' : '') + '>Grades completas</option>' +
             '<option value="pending"' + (effectiveCompletionFilter === 'pending' ? ' selected' : '') + '>Com pendências</option>' +
             '</select></div>';
+        const hasGradeFilters = Boolean(
+            gradeCourseFilter || gradeTurmaFilter || gradeDisciplineFilter || gradeTeacherFilter ||
+            gradeProtectionFilter || effectiveCompletionFilter
+        );
+        const hasLaboratoryPanelFilters = editable && (
+            Object.keys(laboratoryPendingFilters).some(function (tab) {
+                return Boolean(laboratoryPendingFilters[tab]);
+            }) || Boolean(laboratoryDisciplineIssueFilter)
+        );
+        const hasActiveFilters = hasGradeFilters || hasLaboratoryPanelFilters;
+        const gradeFilterFabPositionStyle = gradeFilterFabPosition
+            ? ' style="left:' + gradeFilterFabPosition.left + 'px;top:' + gradeFilterFabPosition.top + 'px;right:auto;bottom:auto"'
+            : '';
+        const gradeFilterResetFab = hasActiveFilters
+            ? '<button class="grade-filter-reset-fab" type="button" data-action="clear-grade-filters" aria-label="Limpar todos os filtros' +
+                (editable ? ' do Laboratório' : ' da Grade oficial') + '" title="Arraste para mover · clique para limpar todos os filtros"' +
+                gradeFilterFabPositionStyle + '><i class="bi bi-x-lg" aria-hidden="true"></i><span>Filtros</span></button>'
+            : '';
         const legendContent = '<div class="grade-discipline-legend">' + disciplines.map(function (discipline) {
             return '<span class="grade-discipline-chip"><i style="--grade-subject-color:' + subjectColor(discipline.id) + '"></i>' + h(discipline.nome) + '</span>';
         }).join('') + '</div>';
@@ -5066,7 +5099,7 @@
                         !visibleTurmas.length
                             ? '<div class="empty-state"><i class="bi bi-funnel"></i>Nenhuma turma corresponde aos filtros selecionados.</div>'
                             : renderClassSchedules(visibleTurmas, slots, scheduleAssignments, editable, gradeTeacherFilter, matchingProtections, false, false, protections, assignments, true))
-                : gradeDisciplineFilter
+                : gradeDisciplineFilter && !editable
             ? collapsibleSchedule('Disciplina por professor',
                 h(nameById(KEYS.disciplinas, gradeDisciplineFilter, 'Disciplina')) +
                 (selectedCourse ? ' · ' + h(selectedCourse.nome) : '') +
@@ -5076,12 +5109,12 @@
                     renderDisciplineTeacherSchedules(slots, scheduleAssignments, gradeDisciplineFilter, gradeTurmaFilter, teachers, editable, matchingProtections))
             : !selectedFilterTurma
                 ? collapsibleSchedule(selectedCourse ? 'Grade do curso ' + (selectedCourse.nome || '') : 'Grade de todas as turmas', scheduleDescription,
-                    (gradeCourseFilter || gradeProtectionFilter || gradeTeacherFilter || effectiveCompletionFilter) && !visibleTurmas.length
+                    (gradeCourseFilter || gradeDisciplineFilter || gradeProtectionFilter || gradeTeacherFilter || effectiveCompletionFilter) && !visibleTurmas.length
                         ? '<div class="empty-state"><i class="bi bi-funnel"></i>Nenhuma aula corresponde aos filtros selecionados.</div>'
                             : renderClassSchedules(visibleTurmas, slots, scheduleAssignments, editable, gradeTeacherFilter, matchingProtections, !editable, canInjectManual, protections, assignments))
                 : collapsibleSchedule('Grade da turma ' + (selectedFilterTurma.nome || ''),
                     scheduleDescription,
-                    (gradeCourseFilter || gradeProtectionFilter || gradeTeacherFilter || effectiveCompletionFilter) && !visibleTurmas.length
+                    (gradeCourseFilter || gradeDisciplineFilter || gradeProtectionFilter || gradeTeacherFilter || effectiveCompletionFilter) && !visibleTurmas.length
                         ? '<div class="empty-state"><i class="bi bi-funnel"></i>Nenhuma aula corresponde aos filtros selecionados.</div>'
                         : renderClassSchedules(visibleTurmas, slots, scheduleAssignments, editable, gradeTeacherFilter, matchingProtections, !editable, canInjectManual, protections, assignments));
         const gradeEditing = state.assignments.find(function (item) { return String(item.id) === String(gradeEditingId); }) || null;
@@ -5142,7 +5175,7 @@
             semesterControls + pdfExportControls + '</div></div></div>' +
             (editable ? renderLaboratorySpecialSchedule(state, turmas) : '') +
             '<div class="card mb-3"><div class="card-body grade-filter-grid">' + courseFilter + turmaFilter + disciplineFilter + teacherFilter + protectionFilter + completionFilter + legend + '</div></div>' +
-            scheduleView + (!editable ? renderPreGenerationInjectionDialog() + renderSlotProtectionDialog() +
+            gradeFilterResetFab + scheduleView + (!editable ? renderPreGenerationInjectionDialog() + renderSlotProtectionDialog() +
                 renderSortApplyDialog(sortDefinitions, semester, hasNonInjectionAssignments(assignments)) : '') +
             (editable ? renderLaboratoryPendingPanel(laboratorySession) : '') +
             declarationControls + substitutionPanel + workload + manual +
@@ -5792,7 +5825,7 @@
             }).length;
             const remaining = Math.max(0, demand.aulas_semanais - allocated);
             return '<div class="assignment-demand-row"><span>' + h(demand.disciplina_nome) + '</span><strong>' +
-                allocated + ' / ' + demand.aulas_semanais + '</strong><span class="' + (remaining ? 'text-primary' : 'text-success') + '">' +
+                allocated + ' / ' + demand.aulas_semanais + '</strong><span class="' + (remaining ? 'text-danger' : 'text-success') + '">' +
                 (remaining ? remaining + ' restante(s)' : 'completa') + '</span></div>';
         }).join('');
         const demandSummary = demands.length
@@ -6123,7 +6156,11 @@
         if (!turma) return '';
         const selectedDay = assignment ? assignment.dia_semana : targetDay;
         const selectedDemand = getDemandsForClass(turma.id).find(function (demand) {
-            return assignment ? String(demand.disciplina_id) === String(assignment.disciplina_id) : demand.aulas_semanais > 0;
+            return assignment
+                ? String(demand.disciplina_id) === String(assignment.disciplina_id)
+                : gradeDisciplineFilter
+                    ? String(demand.disciplina_id) === String(gradeDisciplineFilter)
+                    : demand.aulas_semanais > 0;
         });
         const selectedDisciplineId = assignment ? assignment.disciplina_id : selectedDemand ? selectedDemand.disciplina_id : disciplines[0] && disciplines[0].id;
         const initialTeachers = getTeachersForDiscipline(selectedDisciplineId, assignment && assignment.professor_id);
@@ -6142,7 +6179,8 @@
             '<p class="mb-0 text-muted">' + (assignment ? 'Revise os dados da aula e as orientações antes de salvar.' : 'Escolha a disciplina. O professor será preenchido automaticamente quando houver apenas um vínculo.') + '</p></div>' +
             '<button type="button" class="btn-close" data-action="cancel-assignment-edit" aria-label="Fechar"></button></div>' +
             '<details class="assignment-demand-reference"><summary class="assignment-demand-reference-toggle">' +
-            '<strong>Demandas da turma</strong><span>Informativo · abrir/recolher</span></summary>' +
+            '<span class="assignment-demand-reference-title"><i class="bi bi-journal-check" aria-hidden="true"></i>Demandas da turma</span>' +
+            '<span class="assignment-demand-reference-hint">Clique para expandir<i class="bi bi-chevron-down" aria-hidden="true"></i></span></summary>' +
             '<div class="assignment-demand-reference-content"><p>Somente consulta. Para alterar a aula, use o formulário abaixo; para mudar as demandas, acesse <a href="#/demandas">Demandas das turmas</a>.</p>' +
             '<div id="assignment-demand-guidance"></div></div></details>' +
             '<form id="manual-assignment-form" data-class-id="' + h(turma.id) + '"' +
@@ -6746,6 +6784,56 @@
         });
     }
 
+    function setupGradeFilterFabDragging() {
+        const button = document.querySelector('.grade-filter-reset-fab');
+        if (!button) return;
+
+        button.addEventListener('pointerdown', function (event) {
+            if (event.button !== undefined && event.button !== 0) return;
+            const rect = button.getBoundingClientRect();
+            const offsetX = event.clientX - rect.left;
+            const offsetY = event.clientY - rect.top;
+            let moved = false;
+
+            button.style.left = rect.left + 'px';
+            button.style.top = rect.top + 'px';
+            button.style.right = 'auto';
+            button.style.bottom = 'auto';
+            if (button.setPointerCapture) button.setPointerCapture(event.pointerId);
+            button.classList.add('is-dragging');
+            event.preventDefault();
+
+            function movePointer(pointerEvent) {
+                const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
+                const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
+                const left = Math.min(maxLeft, Math.max(8, pointerEvent.clientX - offsetX));
+                const top = Math.min(maxTop, Math.max(8, pointerEvent.clientY - offsetY));
+                if (Math.abs(pointerEvent.clientX - (rect.left + offsetX)) > 3 ||
+                    Math.abs(pointerEvent.clientY - (rect.top + offsetY)) > 3) moved = true;
+                gradeFilterFabPosition = { left: Math.round(left), top: Math.round(top) };
+                button.style.left = left + 'px';
+                button.style.top = top + 'px';
+                button.style.right = 'auto';
+                button.style.bottom = 'auto';
+            }
+
+            function finishPointer() {
+                button.classList.remove('is-dragging');
+                button.removeEventListener('pointermove', movePointer);
+                button.removeEventListener('pointerup', finishPointer);
+                button.removeEventListener('pointercancel', finishPointer);
+                if (moved) {
+                    gradeFilterFabDragMoved = true;
+                    window.setTimeout(function () { gradeFilterFabDragMoved = false; }, 120);
+                }
+            }
+
+            button.addEventListener('pointermove', movePointer);
+            button.addEventListener('pointerup', finishPointer);
+            button.addEventListener('pointercancel', finishPointer);
+        });
+    }
+
     function summarizeLaboratoryChanges(laboratory) {
         const before = laboratory.originalState.assignments || [];
         const after = laboratory.state.assignments || [];
@@ -7137,7 +7225,61 @@
         notify(oldAssignment ? 'Aula atualizada na grade local.' : 'Aula adicionada à grade local.', 'success');
     }
 
-    function moveAssignment(assignmentId, classId, day, slotId) {
+    function chooseTeacherConflictAction(conflicts) {
+        return new Promise(function (resolve) {
+            const dialog = document.createElement('dialog');
+            dialog.className = 'assignment-dialog';
+            dialog.style.width = 'min(560px, calc(100vw - 2rem))';
+            dialog.setAttribute('aria-labelledby', 'teacher-conflict-title');
+
+            const header = document.createElement('div');
+            header.className = 'assignment-dialog-header';
+            const title = document.createElement('h2');
+            title.id = 'teacher-conflict-title';
+            title.textContent = 'Conflito de horário do professor';
+            header.appendChild(title);
+
+            const classNames = Array.from(new Set(conflicts.map(function (item) {
+                return nameById(KEYS.turmas, item.turma_id, 'outra turma');
+            })));
+            const description = document.createElement('p');
+            description.textContent = 'O professor já tem aula neste período em ' + classNames.join(', ') +
+                '. Escolha como deseja prosseguir.';
+
+            const actions = document.createElement('div');
+            actions.className = 'd-flex flex-wrap justify-content-end gap-2 mt-4';
+            [
+                { label: 'Cancelar movimentação', value: 'cancel', className: 'btn btn-danger' },
+                { label: 'Mover e manter ambas', value: 'keep', className: 'btn btn-laboratory-purple' },
+                { label: 'Mover e remover conflitantes', value: 'remove', className: 'btn btn-primary' }
+            ].forEach(function (action, index) {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = action.className;
+                button.textContent = action.label;
+                if (index === 0) button.autofocus = true;
+                button.addEventListener('click', function () { dialog.close(action.value); });
+                actions.appendChild(button);
+            });
+
+            dialog.appendChild(header);
+            dialog.appendChild(description);
+            dialog.appendChild(actions);
+            dialog.addEventListener('cancel', function (event) {
+                event.preventDefault();
+                dialog.close('cancel');
+            });
+            dialog.addEventListener('close', function () {
+                const choice = dialog.returnValue || 'cancel';
+                dialog.remove();
+                resolve(choice);
+            }, { once: true });
+            document.body.appendChild(dialog);
+            dialog.showModal();
+        });
+    }
+
+    async function moveAssignment(assignmentId, classId, day, slotId) {
         const semester = getSemester();
         const state = readEditableSimulation(semester);
         const assignment = state.assignments.find(function (item) { return String(item.id) === String(assignmentId); });
@@ -7164,18 +7306,29 @@
         })) {
             throw new Error('A turma já tem uma aula neste horário. Escolha um horário vazio.');
         }
-        const warnings = [];
-        if (otherAssignments.some(function (item) {
+        const teacherConflicts = otherAssignments.filter(function (item) {
             if (String(item.professor_id) !== String(assignment.professor_id) || String(item.dia_semana) !== String(day)) return false;
             const otherSlot = findGradeScheduleSlot(state, item.horario_id);
             return timeRangesOverlap(slot.hora_inicio, slot.hora_fim,
                 otherSlot ? otherSlot.hora_inicio : item.hora_inicio,
                 otherSlot ? otherSlot.hora_fim : item.hora_fim);
-        })) warnings.push('O professor já tem outra aula neste período.');
+        });
         const availability = getTeacherAvailability(assignment.professor_id, day, slotId);
         if (availability.isPrd) throw new Error('O professor está em PRD neste dia e a aula não pode ser movida para esse período.');
+        const conflictAction = teacherConflicts.length
+            ? await chooseTeacherConflictAction(teacherConflicts)
+            : 'keep';
+        if (conflictAction === 'cancel') return;
+        const removeTeacherConflicts = conflictAction === 'remove';
+        const warnings = [];
         if (availability.available === false) warnings.push('O professor está marcado como indisponível neste período.');
         if (warnings.length && !window.confirm(warnings.join('\n') + '\n\nDeseja mover a aula mesmo assim?')) return;
+        if (removeTeacherConflicts) {
+            const conflictingIds = new Set(teacherConflicts.map(function (item) { return String(item.id); }));
+            state.assignments = state.assignments.filter(function (item) {
+                return !conflictingIds.has(String(item.id));
+            });
+        }
         assignment.dia_semana = day;
         assignment.horario_id = Number(slotId);
         assignment.hora_inicio = slot.hora_inicio;
@@ -7184,7 +7337,12 @@
         state.activeTurmaId = Number(classId);
         saveEditableSimulation(semester, state);
         render();
-        notify('Aula movida para ' + day + ', ' + slot.hora_inicio + '–' + slot.hora_fim + '.', 'success');
+        notify('Aula movida para ' + day + ', ' + slot.hora_inicio + '–' + slot.hora_fim + '.' +
+            (removeTeacherConflicts
+                ? ' ' + teacherConflicts.length + (teacherConflicts.length === 1
+                    ? ' aula conflitante removida; a turma terá uma pendência.'
+                    : ' aulas conflitantes removidas; as turmas terão pendências.')
+                : ''), 'success');
     }
 
     function removeAssignment(id) {
@@ -8172,6 +8330,7 @@
                 applyTutorialFilters();
             }
             if (route === 'disponibilidade') syncAvailabilityForm(document.getElementById('record-form'));
+            if (route === 'grade' || route === 'laboratorio') setupGradeFilterFabDragging();
             if (route === 'laboratorio') {
                 const assignmentForm = document.getElementById('manual-assignment-form');
                 const assignmentDialog = document.getElementById('manual-assignment-dialog');
@@ -8859,6 +9018,16 @@
         return createPdfBlob(individualSchedulePdfDocument(schedule));
     }
 
+    function compareScheduleEntityNames(first, second) {
+        function normalizedName(entity) {
+            return String(entity.nome || '').replace(/^\s*#+\s*/, '').trim();
+        }
+        return normalizedName(first).localeCompare(normalizedName(second), 'pt-BR', {
+            sensitivity: 'base',
+            numeric: true
+        });
+    }
+
     function completeSchedulePdfDocument(schedules) {
         if (!schedules.length) throw new Error('Não há registros ativos para compartilhar.');
         const isClassSchedule = schedules[0].type === 'turma';
@@ -9375,7 +9544,7 @@
         const type = pdfExportType;
         const entities = type === 'turma'
             ? activeRecords(KEYS.turmas, ['ativa', 'ativo'])
-            : activeRecords(KEYS.professores, ['ativo']);
+            : activeRecords(KEYS.professores, ['ativo']).sort(compareScheduleEntityNames);
         if (!entities.length) {
             throw new Error(type === 'turma'
                 ? 'Não há turmas ativas para compartilhar.'
@@ -9501,7 +9670,7 @@
         const entities = allEntities
             ? (type === 'turma'
                 ? activeRecords(KEYS.turmas, ['ativa', 'ativo'])
-                : activeRecords(KEYS.professores, ['ativo']))
+                : activeRecords(KEYS.professores, ['ativo']).sort(compareScheduleEntityNames))
             : [entity];
         const exportEntities = protectedOnly
             ? entities.filter(function (item) {
@@ -9996,6 +10165,24 @@
                     render();
                     notify('Grade do semestre limpa.', 'success');
                 }
+            } else if (action === 'clear-grade-filters') {
+                if (button.classList.contains('grade-filter-reset-fab') && gradeFilterFabDragMoved) {
+                    gradeFilterFabDragMoved = false;
+                    return;
+                }
+                gradeCourseFilter = '';
+                gradeTurmaFilter = '';
+                gradeDisciplineFilter = '';
+                gradeTeacherFilter = '';
+                gradeProtectionFilter = '';
+                gradeCompletionFilter = '';
+                if (isLaboratoryRoute()) {
+                    Object.keys(laboratoryPendingFilters).forEach(function (tab) {
+                        laboratoryPendingFilters[tab] = '';
+                    });
+                    laboratoryDisciplineIssueFilter = '';
+                }
+                render();
             } else if (action === 'export-grade') {
                 exportJson('owltime_grade_' + getSemester().replace('/', '-') + '.json', readSimulation(getSemester()));
             } else if (action === 'print-module-pdf') {
@@ -10500,17 +10687,15 @@
         if (!target) return;
         event.preventDefault();
         target.classList.remove('grade-drop-target');
-        try {
-            moveAssignment(
-                event.dataTransfer.getData('text/plain'),
-                target.dataset.dropClassId,
-                target.dataset.dropDay,
-                target.dataset.dropSlotId
-            );
-        } catch (error) {
+        moveAssignment(
+            event.dataTransfer.getData('text/plain'),
+            target.dataset.dropClassId,
+            target.dataset.dropDay,
+            target.dataset.dropSlotId
+        ).catch(function (error) {
             console.error('Falha ao mover aula:', error);
             notify(error.message || 'Não foi possível mover a aula.', 'warning');
-        }
+        });
     }
 
     const backToTopButton = document.getElementById('back-to-top');
