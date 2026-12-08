@@ -366,6 +366,32 @@ class QDPEngine {
     return disc ? disc.nome : "Disciplina #" + discId;
   }
 
+  _toleranciaDisciplina(disciplinaId) {
+    const disciplina = this.disciplinas.find(
+      (d) => Number(d.id) === Number(disciplinaId),
+    );
+    const tolerancia = Number(disciplina && disciplina.tolerancia);
+    return Number.isInteger(tolerancia) && tolerancia >= 0 && tolerancia <= 10
+      ? tolerancia
+      : 10;
+  }
+
+  _disciplinaPodeCoincidir(assignments, turmaId, disciplinaId, dia, horarioId, ignoreId = null) {
+    const turmasComDisciplinaNoHorario = new Set(
+      assignments
+        .filter(
+          (a) =>
+            (ignoreId == null || String(a.id) !== String(ignoreId)) &&
+            Number(a.turma_id) !== Number(turmaId) &&
+            Number(a.disciplina_id) === Number(disciplinaId) &&
+            a.dia_semana === dia &&
+            Number(a.horario_id) === Number(horarioId),
+        )
+        .map((a) => Number(a.turma_id)),
+    );
+    return turmasComDisciplinaNoHorario.size <= this._toleranciaDisciplina(disciplinaId);
+  }
+
   _limiteProfessorDia(professorId) {
     const prof = this.professores.find(
       (p) => Number(p.id) === Number(professorId),
@@ -531,6 +557,10 @@ class QDPEngine {
         )
     )
         return false;
+
+    if (!this._disciplinaPodeCoincidir(assignments, turmaId, disciplinaId, dia, horarioId, ignoreId)) {
+      return false;
+    }
 
     // Verifica limite de aulas da mesma disciplina no dia
     const aulasDisciplinaDia = assignments.filter(
@@ -1216,6 +1246,17 @@ class QDPEngine {
                                 a.turma_id === demanda.turmaId &&
                                 a.dia_semana === dia &&
                                 a.horario_id === horario.id,
+                        )
+                    )
+                        continue;
+
+                    if (
+                        !this._disciplinaPodeCoincidir(
+                            assignments,
+                            demanda.turmaId,
+                            demanda.disciplinaId,
+                            dia,
+                            horario.id,
                         )
                     )
                         continue;

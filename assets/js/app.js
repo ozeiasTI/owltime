@@ -308,8 +308,11 @@
         },
         disciplinas: {
             filename: 'modelo_disciplinas.csv',
-            headers: ['ID', 'Nome', 'Curso', 'Status'],
-            aliases: { id: ['id'], nome: ['nome'], curso_nome: ['curso', 'curso_nome', 'nome_do_curso'], status: ['status'] }
+            headers: ['ID', 'Nome', 'Curso', 'Tolerância', 'Status'],
+            aliases: {
+                id: ['id'], nome: ['nome'], curso_nome: ['curso', 'curso_nome', 'nome_do_curso'],
+                tolerancia: ['tolerancia', 'tolerancia_de_simultaneidade'], status: ['status']
+            }
         },
         turmas: {
             filename: 'modelo_turmas.csv',
@@ -489,6 +492,17 @@
             });
             if (changed) saveRecords(item[0], records, item[1]);
         });
+        const disciplines = readRecords(KEYS.disciplinas);
+        let disciplinesChanged = false;
+        disciplines.forEach(function (discipline) {
+            const tolerance = Number(discipline.tolerancia);
+            if (discipline.tolerancia == null || discipline.tolerancia === '' ||
+                !Number.isInteger(tolerance) || tolerance < 0 || tolerance > 10) {
+                discipline.tolerancia = 10;
+                disciplinesChanged = true;
+            }
+        });
+        if (disciplinesChanged) saveRecords(KEYS.disciplinas, disciplines, 'Disciplinas');
         semesterMigrationComplete = true;
     }
 
@@ -550,6 +564,29 @@
     function timeRangesOverlap(startA, endA, startB, endB) {
         return String(startA || '') < String(endB || '') &&
             String(endA || '') > String(startB || '');
+    }
+
+    function getDisciplineTolerance(disciplineId) {
+        const discipline = findById(KEYS.disciplinas, disciplineId);
+        const tolerance = Number(discipline && discipline.tolerancia);
+        return Number.isInteger(tolerance) && tolerance >= 0 && tolerance <= 10 ? tolerance : 10;
+    }
+
+    function countConcurrentDisciplineClasses(assignments, state, disciplineId, turmaId, day, slot, excludedIds) {
+        const classIds = new Set();
+        (assignments || []).forEach(function (assignment) {
+            if (excludedIds && excludedIds.has(String(assignment.id))) return;
+            if (String(assignment.disciplina_id) !== String(disciplineId) ||
+                String(assignment.turma_id) === String(turmaId) ||
+                String(assignment.dia_semana) !== String(day)) return;
+            const otherSlot = findGradeScheduleSlot(state, assignment.horario_id);
+            const otherStart = otherSlot ? otherSlot.hora_inicio : assignment.hora_inicio;
+            const otherEnd = otherSlot ? otherSlot.hora_fim : assignment.hora_fim;
+            if (timeRangesOverlap(slot.hora_inicio, slot.hora_fim, otherStart, otherEnd)) {
+                classIds.add(String(assignment.turma_id));
+            }
+        });
+        return classIds.size;
     }
 
     function isValidClockTime(value) {
@@ -827,10 +864,17 @@
             fields: [
                 { name: 'nome', label: 'Nome', required: true },
                 { name: 'curso_id', label: 'Curso', type: 'select', optionsFrom: 'cursos', optional: true },
+                {
+                    name: 'tolerancia', label: 'Tolerância de simultaneidade', type: 'select', defaultValue: 10,
+                    help: 'Número de outras turmas que podem ter esta disciplina no mesmo horário. 0 impede coincidências.',
+                    options: Array.from({ length: 11 }, function (_, index) { return [index, String(index)]; })
+                },
                 { name: 'status', label: 'Status', type: 'select', defaultValue: 'Ativa', options: [['Ativa', 'Ativa'], ['Inativa', 'Inativa']] }
             ],
             columns: [
-                ['nome', 'Disciplina'], ['curso_nome', 'Curso'], ['status', 'Status', statusBadge]
+                ['nome', 'Disciplina'], ['curso_nome', 'Curso'],
+                ['tolerancia', 'Tolerância', function (value) { return h(value == null ? 10 : value); }],
+                ['status', 'Status', statusBadge]
             ]
         },
         turmas: {
@@ -1879,7 +1923,7 @@
         return match;
     }
 
-    function importCatalogRecord(route, fields) {
+    function importCatalogRecord(route, fields, oldRecord) {
         const name = String(fields.nome || '').trim();
         if (!name) throw new Error('O nome é obrigatório.');
         if (route === 'cursos') {
@@ -1909,9 +1953,14 @@
             if (!course) throw new Error('O curso "' + courseName + '" não existe. Cadastre ou importe o curso antes.');
         }
         if (route === 'disciplinas') {
+            const tolerance = fields.tolerancia == null || fields.tolerancia === ''
+                ? Number(oldRecord && oldRecord.tolerancia != null ? oldRecord.tolerancia : 10)
+                : importInteger(String(fields.tolerancia), 'Tolerância', 10, 0);
+            if (tolerance > 10) throw new Error('Tolerância deve estar entre 0 e 10.');
             return {
                 nome: name, curso_id: course ? Number(course.id) : null,
                 curso_nome: course ? course.nome : '',
+                tolerancia: tolerance,
                 status: importStatus(fields.status, 'Ativa', 'Inativa')
             };
         }
@@ -1963,7 +2012,7 @@
                     oldRecord = existing.find(function (record) { return String(record.id) === row.id; }) || null;
                     if (!oldRecord) throw new Error('O ID ' + row.id + ' não existe neste cadastro. Baixe uma nova cópia preenchida pelo sistema.');
                 }
-                const record = importCatalogRecord(route, row.fields);
+                const record = importCatalogRecord(route, row.fields, oldRecord);
                 const comparable = existing.filter(function (item) {
                     return !oldRecord || String(item.id) !== String(oldRecord.id);
                 }).concat(accepted);
@@ -1994,7 +2043,7 @@
             id: 'ID',
             sigla: 'Sigla', matricula: 'Matrícula', email: 'E-mail', telefone: 'Telefone',
             titulacao: 'Titulação', carga_horaria_semanal: 'Carga semanal',
-            limite_aulas_dia: 'Limite diário', disciplina_ingresso: 'Disciplina de ingresso',
+            limite_aulas_dia: 'Limite diário', tolerancia: 'Tolerância', disciplina_ingresso: 'Disciplina de ingresso',
             curso_nome: 'Curso', ano_letivo: 'Ano letivo',
             periodo: 'Período', semestre_letivo: 'Semestre', status: 'Status'
         };
@@ -2077,10 +2126,13 @@
         if (route === 'disciplinas' || route === 'turmas') {
             const courses = readRecords(KEYS.cursos).map(function (course) { return String(course.nome || '').trim(); }).filter(Boolean);
             if (courses.length) validations.push({ column: 3, name: 'Cursos', values: courses });
+            if (route === 'disciplinas') {
+                validations.push({ column: 4, name: 'Tolerancias', values: Array.from({ length: 11 }, function (_, index) { return String(index); }) });
+            }
             if (route === 'turmas') {
                 validations.push({ column: 4, name: 'Periodos', values: PERIODOS });
             }
-            validations.push({ column: route === 'disciplinas' ? 4 : 5, name: 'Status', values: ['Ativa', 'Inativa'] });
+            validations.push({ column: 5, name: 'Status', values: ['Ativa', 'Inativa'] });
         }
 
         validations.forEach(function (validation, index) {
@@ -2111,6 +2163,7 @@
         if (field.type === 'sort-groups') return JSON.stringify(getSortSubgroups(record));
         if (field.type === 'multi-check') return (Array.isArray(value) ? value : []).join(', ');
         if (field.name === 'prioridade') return value || 'Não';
+        if (field.name === 'tolerancia' && value == null) return 10;
         if (field.type === 'select' && field.optionsFrom && value != null && value !== '') {
             const option = fieldOptions(field).find(function (item) { return String(item[0]) === String(value); });
             return option ? option[1] : '';
@@ -2387,6 +2440,7 @@
             if (position === undefined && route === 'vinculos' && field.type === 'multi-check') return null;
             if (position === undefined && route === 'vinculos' && field.name === 'prioridade') return null;
             if (position === undefined && route === 'grupos' && field.name === 'semestre_letivo') return null;
+            if (position === undefined && field.name === 'tolerancia') return null;
             if (position === undefined) throw new Error('A planilha está sem a coluna "' + field.label + '". Baixe uma nova cópia preenchida pelo sistema.');
             return position;
         });
@@ -2426,7 +2480,9 @@
                     const input = values[fieldPositions[index]] || '';
                     if (field.required && !input) throw new Error('"' + field.label + '" é obrigatório.');
                     let value = input;
-                    if (field.type === 'number') {
+                    if (field.name === 'tolerancia' && !input) {
+                        value = Number(oldRecord && oldRecord.tolerancia != null ? oldRecord.tolerancia : 10);
+                    } else if (field.type === 'number') {
                         value = input === '' ? 0 : Number(input.replace(',', '.'));
                         if (!Number.isFinite(value) || !Number.isInteger(value) || (field.min != null && value < field.min)) {
                             throw new Error('"' + field.label + '" deve ser um número inteiro igual ou maior que ' + (field.min || 0) + '.');
@@ -2464,6 +2520,7 @@
                             const course = value ? findById(KEYS.cursos, value) : null;
                             record.curso_nome = course ? course.nome : '';
                         }
+                        if (field.name === 'tolerancia') value = Number(value);
                     }
                     record[field.name] = value;
                 });
@@ -4517,7 +4574,12 @@
             };
         });
         const disciplinas = readRecords(KEYS.disciplinas).map(function (item) {
-            return { id: Number(item.id), nome: String(item.nome || ''), carga_horaria: Number(item.carga_horaria || 0), restricoes: item.restricoes || {} };
+            return {
+                id: Number(item.id), nome: String(item.nome || ''),
+                carga_horaria: Number(item.carga_horaria || 0),
+                tolerancia: Number(item.tolerancia == null ? 10 : item.tolerancia),
+                restricoes: item.restricoes || {}
+            };
         });
         const vínculosRaw = readRecords(KEYS.vinculos).filter(semesterMatches);
         const vínculos = {};
@@ -4942,16 +5004,18 @@
         const isProtectedScheduleExport = pdfExportType === 'protegidos';
         const pdfRecords = pdfExportType === 'professor'
             ? activeRecords(KEYS.professores, ['ativo'])
+            : pdfExportType === 'disciplina'
+                ? activeRecords(KEYS.disciplinas, ['ativa', 'ativo'])
             : activeRecords(KEYS.turmas, ['ativa', 'ativo']).filter(function (turma) {
                 return !isProtectedScheduleExport || protectedClassIds.has(String(turma.id));
             });
         if (pdfExportId && pdfExportId !== 'todas' && !pdfRecords.some(function (item) { return String(item.id) === String(pdfExportId); })) pdfExportId = '';
         if (!pdfExportId && pdfRecords.length) pdfExportId = String(pdfRecords[0].id);
         const pdfExportControls = !editable
-            ? '<div class="d-flex flex-wrap align-items-end gap-2 no-print"><div><label class="form-label mb-1" for="pdf-export-type">Exportar por</label><select class="form-select form-select-sm" id="pdf-export-type"><option value="turma"' + (pdfExportType === 'turma' ? ' selected' : '') + '>Turma</option><option value="professor"' + (pdfExportType === 'professor' ? ' selected' : '') + '>Professor</option><option value="protegidos"' + (isProtectedScheduleExport ? ' selected' : '') + '>Horários protegidos</option></select></div>' +
-            '<div><label class="form-label mb-1" for="pdf-export-entity">' + (pdfExportType === 'professor' ? 'Professor' : 'Turma') + '</label><select class="form-select form-select-sm" id="pdf-export-entity">' +
+            ? '<div class="d-flex flex-wrap align-items-end gap-2 no-print"><div><label class="form-label mb-1" for="pdf-export-type">Exportar por</label><select class="form-select form-select-sm" id="pdf-export-type"><option value="turma"' + (pdfExportType === 'turma' ? ' selected' : '') + '>Turma</option><option value="professor"' + (pdfExportType === 'professor' ? ' selected' : '') + '>Professor</option><option value="disciplina"' + (pdfExportType === 'disciplina' ? ' selected' : '') + '>Disciplina</option><option value="protegidos"' + (isProtectedScheduleExport ? ' selected' : '') + '>Horários protegidos</option></select></div>' +
+            '<div><label class="form-label mb-1" for="pdf-export-entity">' + (pdfExportType === 'professor' ? 'Professor' : pdfExportType === 'disciplina' ? 'Disciplina' : 'Turma') + '</label><select class="form-select form-select-sm" id="pdf-export-entity">' +
             '<option value="todas"' + (pdfExportId === 'todas' ? ' selected' : '') + '>' +
-                (pdfExportType === 'professor' ? 'Todos os professores' : isProtectedScheduleExport ? 'Todas as turmas com horários protegidos' : 'Todas as turmas') + '</option>' +
+                (pdfExportType === 'professor' ? 'Todos os professores' : pdfExportType === 'disciplina' ? 'Todas as disciplinas' : isProtectedScheduleExport ? 'Todas as turmas com horários protegidos' : 'Todas as turmas') + '</option>' +
             (pdfRecords.length ? pdfRecords.map(function (item) {
                 return '<option value="' + h(item.id) + '"' + (String(item.id) === pdfExportId ? ' selected' : '') + '>' + h(item.nome) + '</option>';
             }).join('') : '<option value="">Nenhum registro cadastrado</option>') + '</select></div>' +
@@ -4971,7 +5035,7 @@
             '<p class="form-text no-print mb-0">' +
             (isProtectedScheduleExport
                 ? 'A lista e o PDF incluem somente turmas com peculiaridades protegidas neste semestre.'
-                : 'PDFs individuais ou a grade completa de todas as turmas/todos os professores podem ser enviados como arquivo pelo menu de compartilhamento do dispositivo. O Owltime mantém os dados localmente; publicação por link requer um serviço externo.') +
+                : 'PDFs individuais ou a grade completa de todas as turmas, disciplinas ou professores podem ser enviados como arquivo pelo menu de compartilhamento do dispositivo. O Owltime mantém os dados localmente; publicação por link requer um serviço externo.') +
             '</p>'
             : '';
         const courseFilter = '<div class="grade-filter"><label class="form-label mb-1" for="grade-course-filter">Filtrar curso</label><select class="form-select" id="grade-course-filter">' +
@@ -7175,6 +7239,14 @@
                 String(protection.horario_id) === String(slotId);
         })) throw new Error('Este período está protegido para a turma e não pode receber uma aula.');
         const remainingAssignments = state.assignments.filter(function (item) { return String(item.id) !== assignmentId; });
+        const disciplineTolerance = getDisciplineTolerance(subjectId);
+        const disciplineConflicts = countConcurrentDisciplineClasses(
+            remainingAssignments, state, subjectId, turmaId, day, slot
+        );
+        if (disciplineConflicts > disciplineTolerance) {
+            throw new Error('A tolerância desta disciplina foi excedida: ' + disciplineConflicts +
+                ' outra(s) turma(s) já tem a disciplina neste horário; limite ' + disciplineTolerance + '.');
+        }
         const conflict = state.assignments.find(function (item) {
             if (String(item.id) === assignmentId) return false;
             if (String(item.dia_semana) !== day) return false;
@@ -7320,11 +7392,24 @@
             : 'keep';
         if (conflictAction === 'cancel') return;
         const removeTeacherConflicts = conflictAction === 'remove';
+        const conflictingIds = new Set(removeTeacherConflicts
+            ? teacherConflicts.map(function (item) { return String(item.id); })
+            : []);
+        const assignmentsAfterMove = otherAssignments.filter(function (item) {
+            return !conflictingIds.has(String(item.id));
+        });
+        const disciplineTolerance = getDisciplineTolerance(assignment.disciplina_id);
+        const disciplineConflicts = countConcurrentDisciplineClasses(
+            assignmentsAfterMove, state, assignment.disciplina_id, classId, day, slot
+        );
+        if (disciplineConflicts > disciplineTolerance) {
+            throw new Error('A tolerância desta disciplina foi excedida: ' + disciplineConflicts +
+                ' outra(s) turma(s) já tem a disciplina neste horário; limite ' + disciplineTolerance + '.');
+        }
         const warnings = [];
         if (availability.available === false) warnings.push('O professor está marcado como indisponível neste período.');
         if (warnings.length && !window.confirm(warnings.join('\n') + '\n\nDeseja mover a aula mesmo assim?')) return;
         if (removeTeacherConflicts) {
-            const conflictingIds = new Set(teacherConflicts.map(function (item) { return String(item.id); }));
             state.assignments = state.assignments.filter(function (item) {
                 return !conflictingIds.has(String(item.id));
             });
@@ -8377,6 +8462,7 @@
             let value = String(control.value || '').trim();
             if (field.type === 'number') value = value === '' ? 0 : Number(value);
             else if (field.name === 'disponivel') value = Number(value) === 1 ? 1 : 0;
+            else if (field.name === 'tolerancia') value = Number(value);
             else if (field.type === 'select' && field.optionsFrom && field.optionsFrom === 'cursos' && value) {
                 const course = findById(KEYS.cursos, value);
                 values.curso_nome = course ? course.nome : '';
@@ -8796,9 +8882,11 @@
     }
 
     function getIndividualSchedule(type, entityId) {
-        const collection = type === 'turma' ? KEYS.turmas : KEYS.professores;
+        const collection = type === 'turma'
+            ? KEYS.turmas
+            : type === 'disciplina' ? KEYS.disciplinas : KEYS.professores;
         const entity = findById(collection, entityId);
-        if (!entity) throw new Error('Selecione uma turma ou professor válido para exportar.');
+        if (!entity) throw new Error('Selecione um registro válido para exportar.');
         const semester = getSemester();
         const state = readSimulation(semester);
         const effectiveAssignments = getCurrentGradeAssignments(state.assignments || [], semester);
@@ -8806,7 +8894,10 @@
         const slotMap = {};
         slots.forEach(function (slot) { slotMap[String(slot.id)] = slot; });
         const assignments = effectiveAssignments.filter(function (assignment) {
-            return String(type === 'turma' ? assignment.turma_id : assignment.professor_id) === String(entityId);
+            const assignmentEntityId = type === 'turma'
+                ? assignment.turma_id
+                : type === 'disciplina' ? assignment.disciplina_id : assignment.professor_id;
+            return String(assignmentEntityId) === String(entityId);
         }).slice().sort(function (a, b) {
             const dayA = DAYS.indexOf(String(a.dia_semana || ''));
             const dayB = DAYS.indexOf(String(b.dia_semana || ''));
@@ -8823,7 +8914,8 @@
 
     function exportIndividualScheduleCsv() {
         const schedule = getIndividualSchedule(pdfExportType, pdfExportId);
-        const entityLabel = schedule.type === 'turma' ? 'Turma' : 'Professor';
+        const entityLabel = schedule.type === 'turma' ? 'Turma' :
+            schedule.type === 'disciplina' ? 'Disciplina' : 'Professor';
         const rows = [
             ['Semestre', 'Tipo', 'Nome', 'Dia', 'Início', 'Fim', 'Disciplina / proteção / evento', 'Turma', 'Professor'],
             ...schedule.assignments.map(function (assignment) {
@@ -8872,7 +8964,9 @@
 
     function individualSchedulePdfDocument(schedule) {
         const isClass = schedule.type === 'turma';
-        const title = isClass ? 'Grade de horários da turma' : 'Horários do professor';
+        const isDiscipline = schedule.type === 'disciplina';
+        const title = isClass ? 'Grade de horários da turma' :
+            isDiscipline ? 'Horários da disciplina' : 'Horários do professor';
         const lessons = schedule.assignments;
         const activeDays = DAYS.slice(5).filter(function (day) {
             return lessons.some(function (assignment) { return assignment.dia_semana === day; }) ||
@@ -8930,7 +9024,10 @@
                     stack.push({
                         text: isClass
                             ? nameById(KEYS.professores, assignment.professor_id, 'Professor')
-                            : nameById(KEYS.turmas, assignment.turma_id, 'Turma'),
+                            : isDiscipline
+                                ? nameById(KEYS.turmas, assignment.turma_id, 'Turma') + ' · ' +
+                                    nameById(KEYS.professores, assignment.professor_id, 'Professor')
+                                : nameById(KEYS.turmas, assignment.turma_id, 'Turma'),
                         fontSize: 7,
                         color: '#53677d',
                         margin: [0, 2, 0, 0]
@@ -9031,10 +9128,14 @@
     function completeSchedulePdfDocument(schedules) {
         if (!schedules.length) throw new Error('Não há registros ativos para compartilhar.');
         const isClassSchedule = schedules[0].type === 'turma';
-        const completeTitle = isClassSchedule ? 'Grade completa das turmas' : 'Horários de todos os professores';
+        const isDisciplineSchedule = schedules[0].type === 'disciplina';
+        const completeTitle = isClassSchedule ? 'Grade completa das turmas' :
+            isDisciplineSchedule ? 'Horários de todas as disciplinas' : 'Horários de todos os professores';
         const countLabel = isClassSchedule
             ? schedules.length + (schedules.length === 1 ? ' turma' : ' turmas')
-            : schedules.length + (schedules.length === 1 ? ' professor' : ' professores');
+            : isDisciplineSchedule
+                ? schedules.length + (schedules.length === 1 ? ' disciplina' : ' disciplinas')
+                : schedules.length + (schedules.length === 1 ? ' professor' : ' professores');
         const content = [
             { text: 'OWLTIME · PLANEJAMENTO ESCOLAR', style: 'eyebrow' },
             { text: completeTitle, style: 'title' },
@@ -9544,11 +9645,14 @@
         const type = pdfExportType;
         const entities = type === 'turma'
             ? activeRecords(KEYS.turmas, ['ativa', 'ativo'])
-            : activeRecords(KEYS.professores, ['ativo']).sort(compareScheduleEntityNames);
+            : type === 'disciplina'
+                ? activeRecords(KEYS.disciplinas, ['ativa', 'ativo']).sort(compareScheduleEntityNames)
+                : activeRecords(KEYS.professores, ['ativo']).sort(compareScheduleEntityNames);
         if (!entities.length) {
             throw new Error(type === 'turma'
                 ? 'Não há turmas ativas para compartilhar.'
-                : 'Não há professores ativos para compartilhar.');
+                : type === 'disciplina' ? 'Não há disciplinas ativas para compartilhar.'
+                    : 'Não há professores ativos para compartilhar.');
         }
         const schedules = entities.map(function (entity) {
             return getIndividualSchedule(type, entity.id);
@@ -9578,12 +9682,17 @@
         const schedule = getIndividualSchedule(pdfExportType, pdfExportId);
         const blob = await getIndividualSchedulePdfBlob(schedule);
         const file = new File([blob], individualSchedulePdfFilename(schedule), { type: 'application/pdf' });
-        const heading = (schedule.type === 'turma' ? 'Grade da turma ' : 'Horários de ') + schedule.entity.nome;
+        const heading = schedule.type === 'turma'
+            ? 'Grade da turma ' + schedule.entity.nome
+            : schedule.type === 'disciplina'
+                ? 'Horários da disciplina ' + schedule.entity.nome
+                : 'Horários de ' + schedule.entity.nome;
         if (typeof navigator.share === 'function' && typeof navigator.canShare === 'function' &&
             navigator.canShare({ files: [file] })) {
             await navigator.share({
                 title: heading + ' · ' + schedule.semester,
-                text: 'Segue a grade de horários de ' + schedule.entity.nome + ' para o semestre ' + schedule.semester + '.',
+                text: (schedule.type === 'disciplina' ? 'Seguem os horários da disciplina ' : 'Segue a grade de horários de ') +
+                    schedule.entity.nome + ' para o semestre ' + schedule.semester + '.',
                 files: [file]
             });
             notify('PDF compartilhado.', 'success');
@@ -9601,18 +9710,22 @@
     async function shareCompleteSchedulePdf() {
         const blob = await getCompleteSchedulePdfBlob();
         const type = pdfExportType;
-        const scopeName = type === 'turma' ? 'todas_as_turmas' : 'todos_os_professores';
+        const scopeName = type === 'turma' ? 'todas_as_turmas' :
+            type === 'disciplina' ? 'todas_as_disciplinas' : 'todos_os_professores';
         const file = new File([blob], 'owltime_grade_' + scopeName + '_' + getSemester().replace('/', '-') + '.pdf', {
             type: 'application/pdf'
         });
-        const title = (type === 'turma' ? 'Grade completa das turmas' : 'Horários de todos os professores') + ' · ' + getSemester();
+        const title = (type === 'turma' ? 'Grade completa das turmas' :
+            type === 'disciplina' ? 'Horários de todas as disciplinas' : 'Horários de todos os professores') + ' · ' + getSemester();
         if (typeof navigator.share === 'function' && typeof navigator.canShare === 'function' &&
             navigator.canShare({ files: [file] })) {
             await navigator.share({
                 title: title,
                 text: type === 'turma'
                     ? 'Segue a grade completa de horários das turmas para o semestre ' + getSemester() + '.'
-                    : 'Segue a grade completa de horários de todos os professores para o semestre ' + getSemester() + '.',
+                    : type === 'disciplina'
+                        ? 'Segue a grade completa de horários das disciplinas para o semestre ' + getSemester() + '.'
+                        : 'Segue a grade completa de horários de todos os professores para o semestre ' + getSemester() + '.',
                 files: [file]
             });
             notify('PDF com a grade completa compartilhado.', 'success');
@@ -9629,7 +9742,11 @@
 
     function shareIndividualSchedule() {
         const schedule = getIndividualSchedule(pdfExportType, pdfExportId);
-        const heading = (schedule.type === 'turma' ? 'Grade da turma ' : 'Horários de ') + schedule.entity.nome;
+        const heading = schedule.type === 'turma'
+            ? 'Grade da turma ' + schedule.entity.nome
+            : schedule.type === 'disciplina'
+                ? 'Horários da disciplina ' + schedule.entity.nome
+                : 'Horários de ' + schedule.entity.nome;
         const lines = schedule.assignments.map(function (assignment) {
             const slot = schedule.slots[String(assignment.horario_id)] || {};
             return (assignment.dia_semana || 'Dia não informado') + ' · ' +
@@ -9638,7 +9755,10 @@
                 (assignment.disciplina_nome || nameById(KEYS.disciplinas, assignment.disciplina_id, 'Disciplina')) +
                 (schedule.type === 'turma'
                     ? ' · ' + nameById(KEYS.professores, assignment.professor_id, 'Professor')
-                    : ' · ' + nameById(KEYS.turmas, assignment.turma_id, 'Turma'));
+                    : schedule.type === 'disciplina'
+                        ? ' · ' + nameById(KEYS.turmas, assignment.turma_id, 'Turma') +
+                            ' · ' + nameById(KEYS.professores, assignment.professor_id, 'Professor')
+                        : ' · ' + nameById(KEYS.turmas, assignment.turma_id, 'Turma'));
         });
         const text = heading + '\nSemestre ' + schedule.semester + '\n\n' +
             (lines.length ? lines.join('\n') : 'Nenhuma aula alocada neste semestre.') +
@@ -9656,9 +9776,11 @@
         const type = protectedOnly ? 'turma' : pdfExportType;
         const entityId = pdfExportId;
         const allEntities = entityId === 'todas';
-        const collection = type === 'turma' ? KEYS.turmas : KEYS.professores;
+        const collection = type === 'turma'
+            ? KEYS.turmas
+            : type === 'disciplina' ? KEYS.disciplinas : KEYS.professores;
         const entity = allEntities ? null : findById(collection, entityId);
-        if (!allEntities && !entity) throw new Error('Selecione uma turma ou professor válido para gerar o PDF.');
+        if (!allEntities && !entity) throw new Error('Selecione uma turma, professor ou disciplina para gerar o PDF.');
         const semester = getSemester();
         const state = readSimulation(semester);
         const slots = getGradeScheduleSlots(state);
@@ -9670,7 +9792,9 @@
         const entities = allEntities
             ? (type === 'turma'
                 ? activeRecords(KEYS.turmas, ['ativa', 'ativo'])
-                : activeRecords(KEYS.professores, ['ativo']).sort(compareScheduleEntityNames))
+                : type === 'disciplina'
+                    ? activeRecords(KEYS.disciplinas, ['ativa', 'ativo']).sort(compareScheduleEntityNames)
+                    : activeRecords(KEYS.professores, ['ativo']).sort(compareScheduleEntityNames))
             : [entity];
         const exportEntities = protectedOnly
             ? entities.filter(function (item) {
@@ -9683,14 +9807,17 @@
             if (protectedOnly) throw new Error('Não há turmas com horários protegidos para incluir no PDF.');
             throw new Error(type === 'turma'
                 ? 'Não há turmas ativas para incluir no PDF.'
-                : 'Não há professores ativos para incluir no PDF.');
+                : type === 'disciplina' ? 'Não há disciplinas ativas para incluir no PDF.'
+                    : 'Não há professores ativos para incluir no PDF.');
         }
         const effectiveAssignments = getCurrentGradeAssignments(state.assignments || [], semester);
         const sections = exportEntities.map(function (item) {
             const assignments = protectedOnly ? [] : effectiveAssignments.filter(function (assignment) {
                 return type === 'turma'
                     ? String(assignment.turma_id) === String(item.id)
-                    : String(assignment.professor_id) === String(item.id);
+                    : type === 'disciplina'
+                        ? String(assignment.disciplina_id) === String(item.id)
+                        : String(assignment.professor_id) === String(item.id);
             });
             const classProtections = type === 'turma'
                 ? protections.filter(function (protection) { return String(protection.turma_id) === String(item.id); })
@@ -9701,7 +9828,7 @@
                     slots, assignments, type === 'turma' ? item.id : null, false,
                     type === 'turma' ? protections : []
                 );
-            const sectionTitle = type === 'turma' ? item.nome : item.nome;
+            const sectionTitle = item.nome;
             return '<section class="pdf-schedule-section"><h2>' + h(sectionTitle) + '</h2>' + grid +
                 '<footer class="pdf-footer">' + (protectedOnly
                     ? classProtections.length + (classProtections.length === 1 ? ' horário protegido' : ' horários protegidos')
@@ -9711,9 +9838,12 @@
             ? (allEntities ? 'Horários protegidos das turmas' : 'Horários protegidos da turma')
             : type === 'turma'
                 ? (allEntities ? 'Grades semanais das turmas' : 'Grade semanal da turma')
-                : (allEntities ? 'Horários de todos os professores' : 'Horários do professor');
+                : type === 'disciplina'
+                    ? (allEntities ? 'Horários de todas as disciplinas' : 'Horários da disciplina')
+                    : (allEntities ? 'Horários de todos os professores' : 'Horários do professor');
         const titleName = allEntities
-            ? (protectedOnly ? 'Turmas com horários protegidos' : type === 'turma' ? 'Todas as turmas' : 'Todos os professores')
+            ? (protectedOnly ? 'Turmas com horários protegidos' : type === 'turma' ? 'Todas as turmas' :
+                type === 'disciplina' ? 'Todas as disciplinas' : 'Todos os professores')
             : entity.nome;
         const printWindow = window.open('', '_blank');
         if (!printWindow) throw new Error('O navegador bloqueou a janela do PDF. Permita pop-ups para este site e tente novamente.');
@@ -10456,7 +10586,7 @@
             if (isXlsx) reader.readAsArrayBuffer(file);
             else reader.readAsText(file, 'UTF-8');
         } else if (event.target.id === 'pdf-export-type') {
-            pdfExportType = ['professor', 'protegidos'].includes(event.target.value) ? event.target.value : 'turma';
+            pdfExportType = ['professor', 'disciplina', 'protegidos'].includes(event.target.value) ? event.target.value : 'turma';
             pdfExportId = '';
             render();
         } else if (event.target.id === 'pdf-export-entity') {
