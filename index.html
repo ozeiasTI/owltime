@@ -99,16 +99,83 @@
         <button class="global-notes-trigger" type="button" data-action="open-notes"
             aria-label="Abrir bloco de notas" title="Bloco de notas">
             <i class="bi bi-journal-richtext" aria-hidden="true"></i>
+            <span class="global-notes-trigger-label" aria-hidden="true">Bloco de notas</span>
         </button>
         <button class="global-search-trigger" type="button" data-action="open-global-search"
             aria-label="Buscar em todo o Owltime" title="Buscar em todo o Owltime">
             <img src="assets/img/coruja.png" alt="">
+            <span class="global-search-trigger-label" aria-hidden="true">Owlly</span>
+        </button>
+        <button class="back-to-bottom" id="back-to-bottom" type="button" aria-label="Ir para o final da página"
+            title="Ir para o final da página" hidden>
+            <i class="bi bi-arrow-down" aria-hidden="true"></i>
         </button>
         <button class="back-to-top" id="back-to-top" type="button" aria-label="Voltar ao topo"
             title="Voltar ao topo" hidden>
             <i class="bi bi-arrow-up" aria-hidden="true"></i>
         </button>
+        <button class="page-action-wheel-trigger" type="button" data-action="open-page-action-wheel"
+            aria-haspopup="dialog" aria-controls="page-action-wheel" aria-label="Abrir ações da página"
+            title="Ações da página">
+            <img src="assets/img/acoes_rapidas.png" alt="" aria-hidden="true">
+        </button>
     </div>
+
+    <dialog class="page-action-wheel-dialog no-print" id="page-action-wheel" aria-labelledby="page-action-wheel-title">
+        <div class="page-action-wheel-header visually-hidden">
+            <div>
+                <h2 id="page-action-wheel-title">Ações da página</h2>
+                <p id="page-action-wheel-context"></p>
+            </div>
+        </div>
+        <div class="page-action-wheel" aria-label="Ações disponíveis">
+            <div class="page-action-wheel-items" id="page-action-wheel-items"></div>
+            <div class="page-action-wheel-hub" aria-hidden="true">
+                <i class="bi bi-lightning-charge"></i>
+                <span>Ações</span>
+            </div>
+        </div>
+    </dialog>
+
+    <dialog class="grade-class-focus-dialog no-print" id="grade-class-focus-dialog"
+        aria-labelledby="grade-class-focus-title">
+        <header class="grade-class-focus-header">
+            <div>
+                <p id="grade-class-focus-position" class="grade-class-focus-position"></p>
+                <h2 id="grade-class-focus-title">Horário da turma</h2>
+            </div>
+            <div class="grade-class-focus-controls">
+                <label class="visually-hidden" for="grade-class-focus-select">Selecionar turma</label>
+                <select class="form-select" id="grade-class-focus-select" aria-label="Selecionar turma"></select>
+                <button class="btn-close ms-2" type="button" data-action="close-grade-class-focus"
+                    aria-label="Fechar apresentação de turmas"></button>
+            </div>
+        </header>
+        <div class="grade-class-focus-content" id="grade-class-focus-content"></div>
+    </dialog>
+
+    <dialog class="school-day-summary-dialog no-print" id="school-day-summary-dialog"
+        aria-labelledby="school-day-summary-title">
+        <header class="school-day-summary-header">
+            <div>
+                <p class="school-day-summary-date" id="school-day-summary-date"></p>
+                <h2 id="school-day-summary-title">Resumo diário da escola</h2>
+                <p class="school-day-summary-note">Consulta somente · baseado nos dados da Grade oficial</p>
+            </div>
+            <div class="school-day-summary-toolbar">
+                <button class="btn btn-sm btn-outline-primary" type="button" data-action="previous-school-day"
+                    aria-label="Dia anterior"><i class="bi bi-chevron-left" aria-hidden="true"></i></button>
+                <button class="btn btn-sm btn-outline-primary" type="button" data-action="next-school-day"
+                    aria-label="Próximo dia"><i class="bi bi-chevron-right" aria-hidden="true"></i></button>
+                <label class="visually-hidden" for="school-day-summary-teacher-filter">Consultar professor</label>
+                <select class="form-select form-select-sm" id="school-day-summary-teacher-filter"
+                    aria-label="Consultar professor"></select>
+                <button class="btn-close" type="button" data-action="close-school-day-summary"
+                    aria-label="Fechar resumo diário"></button>
+            </div>
+        </header>
+        <div class="school-day-summary-content" id="school-day-summary-content"></div>
+    </dialog>
 
     <dialog class="notes-dialog" id="notes-dialog" aria-label="Bloco de notas"></dialog>
 

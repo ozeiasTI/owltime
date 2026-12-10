@@ -26,7 +26,7 @@
     const PRE_GENERATION_INJECTION_ORIGIN = 'pre-geracao-manual';
     const SUBJECT_COLORS = ['#dceeff', '#fce4ec', '#e4f4e8', '#fff0d6', '#ece5ff', '#dff5f3', '#f7e8d8', '#e7eafc', '#f3e5f5', '#e8f0df', '#ffe8dc', '#dcecf2'];
     const DECLARATION_INSTITUTION_KEY = 'owltime_declaracao_instituicao_v1';
-    const APP_VERSION = '1.6';
+    const APP_VERSION = '2.0';
     const THEME_PREFERENCE_KEY = 'owltime_cor_sistema_v1';
     const MENU_PREFERENCE_KEY = 'owltime_menu_modo_v1';
     const DENSITY_PREFERENCE_KEY = 'owltime_densidade_interface_v1';
@@ -131,6 +131,11 @@
         }
     ];
     const MODULE_HELP = {
+        'Painel': [
+            'Acompanhe o resumo de aulas, substituições e cadastros do semestre ativo.',
+            'Use os atalhos para abrir os módulos de cadastro ou acessar a Grade oficial.',
+            'Os indicadores refletem os dados locais salvos neste navegador.'
+        ],
         'Ninho': [
             'Encontre e baixe a logo oficial do Owltime e a imagem da Owlly em PNG.',
             'A galeria reúne os papéis de parede PNG favoritos da Owlly, organizados para desktop e celular. O guia rápido interativo mostra como ampliar e baixar as imagens.',
@@ -239,6 +244,7 @@
     const view = document.getElementById('view');
     const alertBox = document.getElementById('app-alert');
     let editing = null;
+    let sharedLinkLookupCache = null;
     let gradeEditingId = null;
     let gradeFocusDay = '';
     let gradeFocusSlotId = '';
@@ -246,6 +252,8 @@
     let gradeCourseFilter = '';
     let gradeTurmaFilter = '';
     let gradeTeacherFilter = '';
+    let gradeTeacherCompareFilter = '';
+    let gradeCoTeachingFilter = '';
     let gradeProtectionFilter = '';
     let gradeCompletionFilter = '';
     let gradeFilterFabPosition = null;
@@ -261,6 +269,7 @@
     let laboratoryDisciplineIssueFilter = '';
     const laboratoryPendingFilters = { professores: '', turmas: '', disciplinas: '' };
     let reportTeacherRankingCollapsed = true;
+    let reportWorkloadDistributionCollapsed = true;
     let workloadTeacherFilter = '';
     let workloadCourseFilter = '';
     let workloadTurmaFilter = '';
@@ -270,6 +279,7 @@
     let teacherSubstitutionEditingId = '';
     let coverageCourseId = '';
     let availabilityCourseId = '';
+    const collapsedRecordForms = Object.create(null);
     let reportSearchQuery = '';
     let tutorialCategoryFilter = 'Todos';
     let globalSearchTarget = null;
@@ -381,6 +391,9 @@
     function saveRecords(key, records, moduleName) {
         if (!window.OwltimeCatalogStorage) throw new Error('O armazenamento local não foi carregado. Atualize a página e tente novamente.');
         window.OwltimeCatalogStorage.saveRecords(key, records, { module: moduleName || key, semestre: getSemester() });
+        if ([KEYS.vinculos, KEYS.grupos, KEYS.professores].includes(key)) {
+            invalidateSharedLinkLookup();
+        }
     }
 
     function getSemester() {
@@ -514,6 +527,155 @@
     function nameById(key, id, fallback) {
         const record = findById(key, id);
         return record ? record.nome : (fallback || '—');
+    }
+
+    function firstName(value) {
+        return String(value || '').trim().split(/\s+/)[0] || 'Professor';
+    }
+
+    function assignmentTeacherIds(assignment) {
+        const coTeacher = getAssignmentCoTeacher(assignment);
+        return Array.from(new Set([assignment.professor_id, coTeacher && coTeacher.id]
+            .filter(function (id) { return id != null && id !== ''; })
+            .map(String)));
+    }
+
+    function assignmentCoTeachingKey(assignment) {
+        const coTeacher = getAssignmentCoTeacher(assignment);
+        const teacherIds = [assignment.professor_id, coTeacher && coTeacher.id]
+            .filter(function (id) { return id != null && id !== ''; })
+            .map(String);
+        return teacherIds.length === 2 && teacherIds[0] !== teacherIds[1]
+            ? teacherIds.sort().join('|')
+            : '';
+    }
+
+    function getCoTeachingPairs(assignments) {
+        const pairs = new Map();
+        (assignments || []).forEach(function (assignment) {
+            const key = assignmentCoTeachingKey(assignment);
+            if (!key || pairs.has(key)) return;
+            const coTeacher = getAssignmentCoTeacher(assignment);
+            const names = [
+                assignment.professor_nome || nameById(KEYS.professores, assignment.professor_id, 'Professor'),
+                coTeacher.nome || nameById(KEYS.professores, coTeacher.id, 'Professor')
+            ].sort(function (first, second) {
+                return first.localeCompare(second, 'pt-BR', { sensitivity: 'base' });
+            });
+            pairs.set(key, {
+                value: key,
+                label: names.join(' / '),
+                teacherIds: key.split('|')
+            });
+        });
+        return Array.from(pairs.values()).sort(function (first, second) {
+            return first.label.localeCompare(second.label, 'pt-BR', { sensitivity: 'base' });
+        });
+    }
+
+    function getAssignmentCoTeacher(assignment) {
+        if (assignment.co_professor_id) {
+            const lookup = assignment.co_professor_nome ? null : getSharedLinkLookup();
+            return {
+                id: Number(assignment.co_professor_id),
+                nome: assignment.co_professor_nome ||
+                    ((lookup && lookup.teachers.get(String(assignment.co_professor_id))) || {}).nome ||
+                    'Professor'
+            };
+        }
+        return getLinkedCoTeacher(
+            assignment.disciplina_id,
+            assignment.professor_id,
+            assignment.turma_id,
+            false,
+        );
+    }
+
+    function assignmentTeacherDisplay(assignment) {
+        const primary = assignment.professor_nome || nameById(KEYS.professores, assignment.professor_id, 'Professor');
+        const coTeacher = getAssignmentCoTeacher(assignment);
+        return coTeacher ? firstName(primary) + ' / ' + firstName(coTeacher.nome) : primary;
+    }
+
+    function getLinkedCoTeacher(disciplineId, teacherId, classId, requireActive) {
+        const lookup = getSharedLinkLookup();
+        const link = lookup.links.get(String(teacherId) + '|' + String(disciplineId));
+        if (!link || !link.co_professor_id) return null;
+        const groupIds = Array.isArray(link.grupo_ids) ? link.grupo_ids.map(String) : [];
+        if (groupIds.length) {
+            const classGroupIds = lookup.classGroups.get(String(classId));
+            if (!classGroupIds || !groupIds.some(function (id) { return classGroupIds.has(id); })) return null;
+        }
+        const teacher = lookup.teachers.get(String(link.co_professor_id));
+        if (requireActive !== false && (!teacher || (teacher.status &&
+            !['ativo', 'ativa'].includes(String(teacher.status).toLowerCase())))) {
+            throw new Error('O segundo professor deste vínculo não está ativo no cadastro.');
+        }
+        return teacher || {
+            id: Number(link.co_professor_id),
+            nome: 'Professor removido'
+        };
+    }
+
+    function invalidateSharedLinkLookup() {
+        sharedLinkLookupCache = null;
+    }
+
+    function getSharedLinkLookup() {
+        const semester = getSemester();
+        if (sharedLinkLookupCache && sharedLinkLookupCache.semester === semester) {
+            return sharedLinkLookupCache;
+        }
+        const links = new Map();
+        const classGroups = new Map();
+        const teachers = new Map();
+        readRecords(KEYS.vinculos).filter(semesterMatches).forEach(function (link) {
+            const key = String(link.professor_id) + '|' + String(link.disciplina_id);
+            if (!links.has(key)) links.set(key, link);
+        });
+        readRecords(KEYS.grupos).filter(semesterMatches).forEach(function (group) {
+            (Array.isArray(group.turma_ids) ? group.turma_ids : []).forEach(function (classId) {
+                const classIdKey = String(classId);
+                if (!classGroups.has(classIdKey)) classGroups.set(classIdKey, new Set());
+                classGroups.get(classIdKey).add(String(group.id));
+            });
+        });
+        readRecords(KEYS.professores).forEach(function (teacher) {
+            teachers.set(String(teacher.id), teacher);
+        });
+        sharedLinkLookupCache = {
+            semester: semester,
+            links: links,
+            classGroups: classGroups,
+            teachers: teachers
+        };
+        return sharedLinkLookupCache;
+    }
+
+    function getTeacherLoadTotals(assignments) {
+        const totals = new Map();
+        const sharedGroups = new Map();
+        (assignments || []).forEach(function (assignment) {
+            const primaryId = String(assignment.professor_id || '');
+            if (!primaryId) return;
+            const coTeacher = getAssignmentCoTeacher(assignment);
+            const secondaryId = coTeacher ? String(coTeacher.id) : '';
+            if (!secondaryId) {
+                totals.set(primaryId, (totals.get(primaryId) || 0) + 1);
+                return;
+            }
+            const key = [assignment.turma_id, assignment.disciplina_id, primaryId, secondaryId].map(String).join('|');
+            sharedGroups.set(key, (sharedGroups.get(key) || 0) + 1);
+        });
+        sharedGroups.forEach(function (count, key) {
+            const parts = key.split('|');
+            const primaryId = parts[2];
+            const secondaryId = parts[3];
+            totals.set(primaryId, (totals.get(primaryId) || 0) + Math.ceil(count / 2));
+            if (!totals.has(secondaryId)) totals.set(secondaryId, 0);
+            totals.set(secondaryId, (totals.get(secondaryId) || 0) + Math.floor(count / 2));
+        });
+        return totals;
     }
 
     function teacherIngressName(teacher) {
@@ -892,7 +1054,8 @@
                 { name: 'professor_id', label: 'Professor', type: 'select', optionsFrom: 'professores', includeIngress: true, required: true },
                 { name: 'disciplina_id', label: 'Disciplina', type: 'select', optionsFrom: 'disciplinas', includeCourse: true, required: true },
                 { name: 'grupo_ids', label: 'Grupos de turmas (opcional)', type: 'multi-check', optionsFrom: 'grupos', help: 'Se marcar grupos, este professor será considerado apenas nas turmas deles. Sem grupo, o vínculo continua geral.' },
-                { name: 'prioridade', label: 'Prioridade na grade', type: 'select', defaultValue: 'Não', options: [['Sim', 'Sim'], ['Não', 'Não']], help: 'Prioriza uma dupla consecutiva; no máximo duas aulas, nunca três no mesmo dia.' }
+                { name: 'prioridade', label: 'Prioridade na grade', type: 'select', defaultValue: 'Não', options: [['Sim', 'Sim'], ['Não', 'Não']], help: 'Prioriza uma dupla consecutiva; no máximo duas aulas, nunca três no mesmo dia.' },
+                { name: 'co_professor_id', label: 'Segundo professor (opcional)', type: 'select', optionsFrom: 'professores', activeOnly: true, optional: true, help: 'Quando informado, os dois professores dão todas as aulas juntos e dividem a carga semanal.' }
             ],
             columns: [
                 ['professor_id', 'Professor', function (id) {
@@ -916,7 +1079,10 @@
                     }).filter(Boolean).sort(function (a, b) { return a.localeCompare(b, 'pt-BR'); });
                     return h(names.length ? names.join(', ') : 'Todos os grupos');
                 }],
-                ['prioridade', 'Prioridade', function (value) { return h(value || 'Não'); }]
+                ['prioridade', 'Prioridade', function (value) { return h(value || 'Não'); }],
+                ['co_professor_id', 'Segundo professor', function (id) {
+                    return id ? h(nameById(KEYS.professores, id, 'Professor removido')) : '—';
+                }]
             ]
         },
         disponibilidade: {
@@ -1083,6 +1249,112 @@
             '<div class="d-flex justify-content-end"><button class="btn btn-primary" type="button" data-action="close-module-help">Entendi</button></div></dialog>';
     }
 
+    function currentPageActionTitle() {
+        const heading = view.querySelector('.page-heading h1');
+        if (heading) {
+            const copy = heading.cloneNode(true);
+            copy.querySelectorAll('i').forEach(function (icon) { icon.remove(); });
+            const title = copy.textContent.trim();
+            if (title) return title;
+        }
+        const route = window.location.hash.replace(/^#\/?/, '').split('/')[0] || 'dashboard';
+        if (route === 'dashboard') return 'Painel';
+        if (route === 'grade') return 'Grade oficial';
+        if (route === 'laboratorio') return 'Laboratório';
+        return specs[route] ? specs[route].title : 'Página';
+    }
+
+    function createPageActionButton(action, label, icon) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'btn btn-sm btn-outline-primary';
+        button.dataset.action = action;
+        if (icon) {
+            const iconElement = document.createElement('i');
+            iconElement.className = 'bi ' + icon + ' me-1';
+            iconElement.setAttribute('aria-hidden', 'true');
+            button.appendChild(iconElement);
+        }
+        button.appendChild(document.createTextNode(label));
+        return button;
+    }
+
+    function updatePageActionWheel() {
+        const dialog = document.getElementById('page-action-wheel');
+        const wheelItems = document.getElementById('page-action-wheel-items');
+        const wheelTitle = document.getElementById('page-action-wheel-title');
+        const wheelContext = document.getElementById('page-action-wheel-context');
+        if (!dialog || !wheelItems || !wheelTitle || !wheelContext) return;
+        if (dialog.open) dialog.close();
+        const globalActions = Array.from(document.querySelectorAll('.global-notes-trigger, .global-search-trigger'));
+        wheelItems.replaceChildren();
+
+        const title = currentPageActionTitle();
+        wheelTitle.textContent = title === 'Grade oficial' ? 'Ações da grade' : 'Ações da página';
+        wheelContext.textContent = title;
+        const selectors = [
+            '.grade-primary-actions > button, .grade-primary-actions > a',
+            '[data-action="print"]',
+            '.page-heading-actions > *'
+        ];
+        const actions = [];
+        selectors.forEach(function (selector) {
+            view.querySelectorAll(selector).forEach(function (action) {
+                if ((action.matches('button, a')) && !actions.includes(action)) actions.push(action);
+            });
+        });
+
+        const hasHelp = actions.some(function (action) {
+            return action.dataset.action === 'open-module-help';
+        });
+        if (!hasHelp) {
+            const help = MODULE_HELP[title] || [
+                'Use as opções desta tela para consultar e organizar as informações do módulo.',
+                'As ações disponíveis ficam reunidas neste menu.'
+            ];
+            if (!view.querySelector('#module-help-dialog')) {
+                view.insertAdjacentHTML('beforeend', renderModuleHelpDialog(title, help));
+            }
+            actions.push(createPageActionButton('open-module-help', 'Saiba mais', 'bi-question-circle'));
+        }
+
+        const pdfActions = ['print-module-pdf', 'print', 'print-schedule-pdf'];
+        const hasPdf = actions.some(function (action) {
+            return pdfActions.includes(action.dataset.action) || /gerar\s+pdf/i.test(action.textContent);
+        });
+        if (!hasPdf && title !== 'Grade oficial') {
+            const pdfButton = createPageActionButton('print-module-pdf', 'Gerar PDF', 'bi-file-earmark-pdf');
+            pdfButton.dataset.printScope = 'page';
+            pdfButton.dataset.printTitle = title;
+            pdfButton.classList.remove('btn-outline-primary');
+            pdfButton.classList.add('btn-danger');
+            actions.push(pdfButton);
+        }
+        globalActions.forEach(function (action) {
+            if (!actions.includes(action)) actions.push(action);
+        });
+
+        const wheelSize = Math.max(1, Math.min(540, window.innerWidth - 32, window.innerHeight * 0.76));
+        const actionSize = Math.min(120, Math.max(76, window.innerWidth * 0.22));
+        const radius = Math.max(0, Math.min(0.36, 0.5 - actionSize / (2 * wheelSize) - 0.065));
+        actions.forEach(function (action, index) {
+            const angle = -Math.PI / 2 + (Math.PI * 2 * index / actions.length);
+            const item = document.createElement('div');
+            item.className = 'page-action-wheel-item';
+            item.style.left = 'calc(50% + ' + (Math.cos(angle) * radius * 100).toFixed(2) + '%)';
+            item.style.top = 'calc(50% + ' + (Math.sin(angle) * radius * 100).toFixed(2) + '%)';
+            item.appendChild(action);
+            wheelItems.appendChild(item);
+        });
+
+        view.querySelectorAll('.page-heading-actions, .grade-primary-actions').forEach(function (container) {
+            container.remove();
+        });
+        view.querySelectorAll('.grade-action-section').forEach(function (section) {
+            section.remove();
+        });
+    }
+
     function printModulePdf(scope, title) {
         const recordsOnly = scope === 'records';
         const previousTitle = document.title;
@@ -1236,7 +1508,6 @@
             '</div><div class="dashboard-welcome-side"><div class="dashboard-team"><span>Conheça nossa equipe · passe o mouse</span><div class="dashboard-team-photos">' +
             dashboardTeamMembers + '</div></div><div class="dashboard-welcome-actions"><a class="btn btn-light" href="#/grade"><i class="bi bi-calendar3 me-1" aria-hidden="true"></i>Abrir grade</a>' +
             '</div></div></section>' +
-            '<div class="alert local-callout"><i class="bi bi-shield-check me-2"></i>Sem conta e sem servidor: seus registros ficam no armazenamento deste navegador. Faça backups periódicos em Armazenamento e backup.</div>' +
             dashboardOperationalSummary +
             '<section class="dashboard-indicators mb-4" aria-label="Indicadores dos cadastros"><div class="row g-3 mb-3">' + stats + '</div>' +
             indicatorCharts + '</section>' +
@@ -1511,12 +1782,19 @@
         const hoverMenu = getMenuMode() === 'hover';
         const density = getDensityMode();
         const cursorMode = getCursorMode();
+        const institutionName = localStorage.getItem(DECLARATION_INSTITUTION_KEY) || '';
         const semesterControl = '<section class="settings-section"><div class="settings-section-heading"><span class="settings-section-icon"><i class="bi bi-calendar2-week" aria-hidden="true"></i></span>' +
             '<div><h2>Semestre letivo</h2><p>Defina o período ativo para os cadastros e a Grade oficial.</p></div></div>' +
             '<div class="settings-control"><div><h3>Semestre ativo</h3><p>Ao trocar, os registros existentes serão reetiquetados e as turmas terão o ano/semestre atualizados. Exporte um backup antes; use backups para consultar períodos anteriores.</p></div>' +
             '<form id="semester-form" class="d-flex flex-wrap align-items-end gap-2"><div><label class="form-label mb-1" for="semester-input">Semestre</label>' +
             '<input id="semester-input" class="form-control" value="' + h(getSemester()) + '" pattern="\\d{4}/[12]" placeholder="AAAA/1" required></div>' +
             '<button class="btn btn-primary" type="submit">Aplicar semestre</button></form></div></section>';
+        const institutionControl = '<section class="settings-section"><div class="settings-section-heading"><span class="settings-section-icon"><i class="bi bi-building" aria-hidden="true"></i></span>' +
+            '<div><h2>Identificação da instituição</h2><p>Este nome será usado na declaração de carga horária docente.</p></div></div>' +
+            '<div class="settings-control"><div><label class="form-label" for="declaration-institution-setting">Nome da instituição</label>' +
+            '<p class="mb-0">O valor fica salvo neste navegador e pode ser alterado quando necessário.</p></div>' +
+            '<input class="form-control settings-institution-input" id="declaration-institution-setting" data-setting="declaration-institution" type="text" maxlength="160" value="' +
+            h(institutionName) + '" placeholder="Informe o nome da instituição"></div></section>';
         const swatches = THEME_COLORS.map(function (theme) {
             return '<button class="theme-swatch' + (selectedColor === theme.value ? ' is-selected' : '') +
                 '" type="button" data-action="select-theme" data-color="' + theme.value + '" aria-label="' + h(theme.label) +
@@ -1524,7 +1802,7 @@
                 '" style="--swatch-color:' + theme.value + '"></button>';
         }).join('');
         return pageHeader('Configurações', 'bi-gear', 'Gerencie o semestre letivo e personalize a aparência e a navegação.') +
-            semesterControl +
+            semesterControl + institutionControl +
             '<section class="settings-section"><div class="settings-section-heading"><span class="settings-section-icon"><i class="bi bi-palette" aria-hidden="true"></i></span>' +
             '<div><h2>Aparência e navegação</h2><p>Suas preferências são salvas apenas neste navegador.</p></div></div>' +
             '<div class="settings-control"><div><h3>Cor do sistema</h3><p>Escolha uma cor para os destaques da interface ou selecione outra cor.</p></div>' +
@@ -1575,6 +1853,8 @@
         if (!key) return [];
         return readRecords(key).filter(function (record) {
             if (field.optionsFrom === 'grupos' && !semesterMatches(record, getSemester())) return false;
+            if (field.activeOnly && record.status &&
+                !['ativo', 'ativa'].includes(String(record.status).toLowerCase())) return false;
             return !(field.name === 'horario_id' && field.optionsFrom === 'horarios' &&
                 String(record.tipo || 'Aula').toLowerCase() !== 'aula');
         }).map(function (record) {
@@ -2199,6 +2479,7 @@
                 const semester = getSemester();
                 const groupInput = fieldPositions[2] == null ? '' : values[fieldPositions[2]] || '';
                 const priorityInput = fieldPositions[3] == null ? '' : values[fieldPositions[3]] || '';
+                const coProfessorInput = fieldPositions[4] == null ? '' : values[fieldPositions[4]] || '';
                 const defaultPriority = fieldPositions[3] == null && oldRecord
                     ? oldRecord.prioridade || 'Não'
                     : 'Não';
@@ -2220,6 +2501,23 @@
                 }
 
                 const professors = resolveVinculoProfessors(professorInput);
+                const coProfessorOption = coProfessorInput
+                    ? currentSpreadsheetOption(specs.vinculos.fields[4], coProfessorInput)
+                    : null;
+                if (coProfessorInput && !coProfessorOption) throw new Error('"Segundo professor" contém uma opção inválida.');
+                const coProfessorId = coProfessorOption
+                    ? Number(coProfessorOption[0])
+                    : fieldPositions[4] == null && oldRecord && oldRecord.co_professor_id
+                        ? Number(oldRecord.co_professor_id)
+                        : null;
+                const coProfessor = coProfessorId ? findById(KEYS.professores, coProfessorId) : null;
+                if (coProfessorId && (!coProfessor || (coProfessor.status &&
+                    !['ativo', 'ativa'].includes(String(coProfessor.status).toLowerCase())))) {
+                    throw new Error('O segundo professor precisa estar ativo no cadastro.');
+                }
+                if (coProfessorId && professors.some(function (professor) {
+                    return String(professor.id) === String(coProfessorId);
+                })) throw new Error('O segundo professor deve ser diferente do primeiro.');
                 if (sourceId && professors.length > 1) {
                     throw new Error('Uma linha com ID só pode indicar um professor. Deixe o ID vazio para importar uma atribuição compartilhada.');
                 }
@@ -2271,7 +2569,8 @@
                             disciplina_id: Number(discipline.id),
                             semestre_letivo: semester,
                             grupo_ids: groupIds.map(Number),
-                            prioridade: priorityOption[0]
+                            prioridade: priorityOption[0],
+                            co_professor_id: coProfessorId
                         },
                         update: Boolean(matchedLink),
                         newDiscipline: newDiscipline,
@@ -2386,6 +2685,7 @@
             }
             if (position === undefined && route === 'vinculos' && field.type === 'multi-check') return null;
             if (position === undefined && route === 'vinculos' && field.name === 'prioridade') return null;
+            if (position === undefined && route === 'vinculos' && field.name === 'co_professor_id') return null;
             if (position === undefined && route === 'grupos' && field.name === 'semestre_letivo') return null;
             if (position === undefined) throw new Error('A planilha está sem a coluna "' + field.label + '". Baixe uma nova cópia preenchida pelo sistema.');
             return position;
@@ -2533,7 +2833,7 @@
                         record.disponivel = 0;
                         const grade = readSimulation(record.semestre_letivo || getSemester());
                         const dayLessons = grade.assignments.filter(function (assignment) {
-                            return String(assignment.professor_id) === String(record.professor_id) &&
+                            return assignmentTeacherIds(assignment).includes(String(record.professor_id)) &&
                                 String(assignment.dia_semana) === String(record.dia_semana);
                         });
                         if (dayLessons.length) throw new Error('O professor já tem aulas na grade de ' + record.dia_semana + '; remova ou realoque antes de registrar PRD.');
@@ -2716,14 +3016,16 @@
         const teacherMap = new Map();
         const linkedDisciplineIds = new Set();
         links.forEach(function (link) {
-            const teacher = findById(KEYS.professores, link.professor_id);
-            if (!teacher || (teacher.status && !['ativo', 'ativa'].includes(String(teacher.status).toLowerCase()))) return;
-            const id = String(teacher.id);
-            const record = teacherMap.get(id) || { professor: teacher, disciplines: new Map() };
             const disciplineId = String(link.disciplina_id);
             const demand = demandsById.get(disciplineId);
-            record.disciplines.set(disciplineId, demand ? demand.disciplina_nome : nameById(KEYS.disciplinas, disciplineId, 'Disciplina'));
-            teacherMap.set(id, record);
+            [link.professor_id, link.co_professor_id].filter(Boolean).forEach(function (teacherId) {
+                const teacher = findById(KEYS.professores, teacherId);
+                if (!teacher || (teacher.status && !['ativo', 'ativa'].includes(String(teacher.status).toLowerCase()))) return;
+                const id = String(teacher.id);
+                const record = teacherMap.get(id) || { professor: teacher, disciplines: new Map() };
+                record.disciplines.set(disciplineId, demand ? demand.disciplina_nome : nameById(KEYS.disciplinas, disciplineId, 'Disciplina'));
+                teacherMap.set(id, record);
+            });
             linkedDisciplineIds.add(disciplineId);
         });
         const unlinkedDisciplines = Array.from(demandsById.entries()).filter(function (entry) {
@@ -2781,6 +3083,15 @@
             scope.unlinkedDisciplines.map(function (demand) { return h(demand.disciplina_nome); }).join(', ') +
             '. Vincule professores para incluí-los no acompanhamento de PRD.</div>'
             : '';
+        const prdDayChart = availabilityCourseId && scope.teachers.length
+            ? renderModuleBarChart('PRDs por dia da semana', 'Distribuição dos dias reservados para atividades docentes',
+                DAYS.map(function (day) {
+                    const count = scope.teachers.filter(function (entry) {
+                        return entry.prdDays.includes(day);
+                    }).length;
+                    return { label: day, value: count, display: count + ' professor(es)' };
+                }))
+            : '';
         const summary = !availabilityCourseId
             ? '<div class="empty-state py-3"><i class="bi bi-funnel"></i>Selecione um curso para ver professores vinculados às disciplinas demandadas.</div>'
             : !scope.demands.length
@@ -2788,11 +3099,15 @@
                 : !scope.teachers.length
                     ? '<div class="empty-state py-3"><i class="bi bi-person-exclamation"></i>Nenhum professor está vinculado às disciplinas demandadas deste curso no semestre.</div>'
                     : '';
+        const prdFormCollapsed = collapsedRecordForms['prd-assignment'] !== false;
         const assignmentForm = availabilityCourseId && scope.teachers.length
-            ? '<form id="prd-form" class="prd-assignment-form"><div><label class="form-label" for="prd-professor">Professor vinculado</label><select class="form-select" id="prd-professor" name="professor_id" required><option value="">Selecione</option>' +
+            ? '<div class="prd-assignment-tools"><button class="btn btn-sm btn-outline-primary" type="button" data-action="toggle-record-form" data-form-state="prd-assignment" data-form-target="prd-assignment-form-content" aria-controls="prd-assignment-form-content" aria-expanded="' +
+                String(!prdFormCollapsed) + '"><i class="bi ' + (prdFormCollapsed ? 'bi-plus-lg' : 'bi-dash-lg') +
+                ' me-1" aria-hidden="true"></i>' + (prdFormCollapsed ? 'Expandir formulário de PRD' : 'Recolher formulário de PRD') +
+                '</button><div id="prd-assignment-form-content"' + (prdFormCollapsed ? ' hidden' : '') + '><form id="prd-form" class="prd-assignment-form"><div><label class="form-label" for="prd-professor">Professor vinculado</label><select class="form-select" id="prd-professor" name="professor_id" required><option value="">Selecione</option>' +
             teacherOptions + '</select></div><div><label class="form-label" for="prd-day">Dia de PRD</label><select class="form-select" id="prd-day" name="dia_semana" required>' +
             DAYS.map(function (day) { return '<option value="' + h(day) + '">' + h(day) + '</option>'; }).join('') +
-            '</select></div><button type="submit" class="btn btn-primary align-self-end"><i class="bi bi-calendar-plus me-1"></i>Atribuir PRD</button></form>'
+            '</select></div><button type="submit" class="btn btn-primary align-self-end"><i class="bi bi-calendar-plus me-1"></i>Atribuir PRD</button></form></div></div>'
             : '';
         return '<section class="card mb-4 prd-planning"><div class="card-header d-flex justify-content-between align-items-center gap-2 flex-wrap"><div><strong>Plano de Trabalho Docente (PRD)</strong>' +
             '<div class="small text-muted fw-normal">Registre atividades de ensino, pesquisa e extensão em dias sem aulas; cada PRD bloqueia o dia inteiro na geração da grade.</div></div>' +
@@ -2803,7 +3118,7 @@
             (availabilityCourseId && scope.course ? '<p class="small text-muted">Curso: <strong>' + h(scope.course.nome) + '</strong> · ' + scope.classes.length +
                 ' turma(s) · ' + scope.demands.length + ' disciplina(s) demandada(s) · ' + scope.teachers.filter(function (entry) { return entry.prdDays.length; }).length +
                 ' de ' + scope.teachers.length + ' professor(es) com PRD atribuído</p>' : '') +
-            missingDisciplines + assignmentForm + summary +
+            missingDisciplines + assignmentForm + summary + prdDayChart +
             (availabilityCourseId && scope.teachers.length
                 ? '<div class="d-flex justify-content-between align-items-center gap-2 mt-3 mb-2"><h2 class="h6 mb-0">Acompanhamento dos professores (' +
                 scope.teachers.length + ')</h2>' + renderDataSectionToggle('availability-teachers', 'Mostrar professores', 'Recolher professores') + '</div>' +
@@ -2853,7 +3168,7 @@
         if (duplicate) throw new Error('Este professor já tem PRD atribuído nesse dia e semestre.');
         const grade = readSimulation(semester);
         const dayLessons = grade.assignments.filter(function (assignment) {
-            return String(assignment.professor_id) === professorId && String(assignment.dia_semana) === day;
+            return assignmentTeacherIds(assignment).includes(professorId) && String(assignment.dia_semana) === day;
         });
         if (dayLessons.length) throw new Error('Este professor já tem ' + dayLessons.length + ' aula(s) na grade de ' + day +
             '. Realoque ou remova essas aulas antes de registrar o PRD.');
@@ -2902,6 +3217,13 @@
             return '<div class="col-6 col-xl-3"><div class="schedule-stat ' + item[3] + '"><span><i class="bi ' + item[2] + '"></i>' +
                 h(item[0]) + '</span><strong>' + h(item[1]) + '</strong></div></div>';
         }).join('');
+        const lessonDistributionChart = renderModuleBarChart('Períodos de aula por dia', 'Distribuição dos horários de aula cadastrados',
+            days.map(function (day) {
+                const count = sorted.filter(function (slot) {
+                    return slot.dia_semana === day && String(slot.tipo || 'Aula').toLowerCase() === 'aula';
+                }).length;
+                return { label: day, value: count, display: count + ' aula(s)' };
+            }));
         const dayCards = days.map(function (day) {
             const daySlots = sorted.filter(function (slot) { return slot.dia_semana === day; });
             const items = daySlots.length ? daySlots.map(function (slot) {
@@ -2926,7 +3248,7 @@
             renderDataSectionToggle('schedule-planning', 'Mostrar horários', 'Recolher horários') + '</div></div>' +
             renderDataSectionContent('schedule-planning', '<div class="card-body"><div class="row g-2 mb-3">' + stats + '</div>' +
                 (conflicts.size ? '<div class="alert alert-warning py-2"><i class="bi bi-exclamation-triangle me-1"></i>Há horários sobrepostos no mesmo dia. Edite os períodos destacados para evitar conflitos na grade.</div>' : '') +
-                '<div class="schedule-week-grid">' + dayCards + '</div></div>') + '</section>';
+                lessonDistributionChart + '<div class="schedule-week-grid">' + dayCards + '</div></div>') + '</section>';
     }
 
     function notePriorityLabel(priority) {
@@ -2937,6 +3259,101 @@
     function renderBulkDeleteButton(route, scope) {
         return '<button class="btn btn-sm btn-outline-danger" type="button" data-action="delete-selected-records" data-route="' +
             h(route) + '" data-bulk-scope="' + h(scope) + '" disabled><i class="bi bi-trash me-1"></i>Excluir selecionados (<span data-bulk-count>0</span>)</button>';
+    }
+
+    function renderModuleBarChart(title, description, items) {
+        const chartItems = items.filter(function (item) {
+            return Number(item.value) > 0 || Number(item.fillPercent) > 0;
+        }).sort(function (a, b) {
+            return Number(b.value || b.fillPercent || 0) - Number(a.value || a.fillPercent || 0);
+        }).slice(0, 8);
+        if (!chartItems.length) return '';
+        const maximum = Math.max.apply(null, chartItems.map(function (item) {
+            return Number(item.maxValue || item.value || 0);
+        }).concat([1]));
+        const bars = chartItems.map(function (item) {
+            const width = item.fillPercent == null
+                ? Math.min(100, Math.round(Number(item.value || 0) / maximum * 100))
+                : Math.max(0, Math.min(100, Number(item.fillPercent)));
+            return '<div class="module-chart-row"><span class="module-chart-label" title="' + h(item.label) + '">' +
+                h(item.label) + '</span><div class="module-chart-track" role="img" aria-label="' +
+                h(item.label + ': ' + item.display) + '"><i style="width:' + width + '%"></i></div>' +
+                '<strong>' + h(item.display) + '</strong></div>';
+        }).join('');
+        return '<section class="card module-insight-chart mb-4"><div class="card-header"><strong><i class="bi bi-bar-chart-line me-2" aria-hidden="true"></i>' +
+            h(title) + '</strong><span class="small text-muted">' + h(description) + '</span></div>' +
+            '<div class="card-body"><div class="module-chart-list">' + bars + '</div></div></section>';
+    }
+
+    function renderModuleInsights(route, records, assignments) {
+        const demands = ['disciplinas', 'demandas', 'turmas'].includes(route)
+            ? readRecords(KEYS.demandas).filter(semesterMatches)
+            : [];
+        if (route === 'cursos') {
+            const activeClasses = activeRecords(KEYS.turmas, ['ativa', 'ativo']);
+            return renderModuleBarChart('Turmas ativas por curso', 'Distribuição das turmas cadastradas', records.map(function (course) {
+                const count = activeClasses.filter(function (turma) {
+                    return String(turma.curso_id || '') === String(course.id) ||
+                        (!turma.curso_id && normalizeCatalogValue(turma.curso_nome) === normalizeCatalogValue(course.nome));
+                }).length;
+                return { label: course.nome || 'Curso', value: count, display: count + ' turma(s)' };
+            }));
+        }
+        if (route === 'professores') {
+            if (!assignments.length) return '';
+            const loads = getTeacherLoadTotals(assignments);
+            return renderModuleBarChart('Carga alocada por professor', 'Aulas atribuídas / carga semanal declarada; co-docência divide a carga', activeRecords(KEYS.professores, ['ativo']).map(function (teacher) {
+                const load = loads.get(String(teacher.id)) || 0;
+                const limit = Number(teacher.carga_horaria_semanal == null ? 40 : teacher.carga_horaria_semanal);
+                return {
+                    label: teacher.nome || 'Professor',
+                    value: load,
+                    fillPercent: limit > 0 ? Math.min(100, load / limit * 100) : (load ? 100 : 0),
+                    display: load + ' / ' + limit
+                };
+            }));
+        }
+        if (route === 'disciplinas' || route === 'demandas') {
+            const totals = new Map();
+            demands.forEach(function (demand) {
+                const id = String(demand.disciplina_id || '');
+                const name = demand.disciplina_nome || nameById(KEYS.disciplinas, id, 'Disciplina');
+                const entry = totals.get(id) || { id: id, label: name, value: 0 };
+                entry.value += Number(demand.aulas_semanais || demand.aulas_previstas || 0);
+                totals.set(id, entry);
+            });
+            return renderModuleBarChart('Aulas semanais demandadas por disciplina', 'Total previsto para as turmas no semestre ativo',
+                Array.from(totals.values()).filter(function (item) {
+                    return route !== 'disciplinas' || records.some(function (discipline) {
+                        return String(discipline.id) === item.id;
+                    });
+                }).map(function (item) {
+                    return Object.assign(item, { display: item.value + ' aula(s)/semana' });
+                }));
+        }
+        if (route === 'turmas') {
+            const activeClasses = records.filter(function (turma) {
+                return !turma.status || ['ativo', 'ativa'].includes(String(turma.status).toLowerCase());
+            });
+            const rows = activeClasses.map(function (turma) {
+                const expected = demands.filter(function (demand) {
+                    return String(demand.turma_id) === String(turma.id);
+                }).reduce(function (total, demand) {
+                    return total + Number(demand.aulas_semanais || demand.aulas_previstas || 0);
+                }, 0);
+                const allocated = assignments.filter(function (assignment) {
+                    return String(assignment.turma_id) === String(turma.id);
+                }).length;
+                return {
+                    label: turma.nome || 'Turma',
+                    value: expected,
+                    fillPercent: expected ? Math.min(100, allocated / expected * 100) : 0,
+                    display: allocated + ' / ' + expected + ' aula(s)'
+                };
+            }).filter(function (item) { return item.value > 0; });
+            return renderModuleBarChart('Cobertura semanal das turmas', 'Aulas alocadas / aulas previstas pelas demandas', rows);
+        }
+        return '';
     }
 
     function updateBulkDeleteToolbar(scope) {
@@ -3068,6 +3485,8 @@
         gradeTurmaFilter = isProfessor ? '' : String(entityId);
         gradeCourseFilter = '';
         gradeTeacherFilter = isProfessor ? String(entityId) : '';
+        gradeTeacherCompareFilter = '';
+        gradeCoTeachingFilter = '';
         gradeProtectionFilter = '';
         gradeDisciplineFilter = '';
         gradeCompletionFilter = '';
@@ -3143,8 +3562,13 @@
         const totalDemandLessons = records.reduce(function (total, record) {
             return total + Number(record.aulas_semanais || record.aulas_previstas || 0);
         }, 0);
+        const scheduleCopyCollapsed = collapsedRecordForms['schedule-copy'] !== false;
         const scheduleCopy = route === 'horarios'
-            ? '<div class="card mb-4"><div class="card-header">Duplicar horários de um dia</div><div class="card-body">' +
+            ? '<div class="card mb-4"><div class="card-header d-flex justify-content-between align-items-center gap-2"><strong>Duplicar horários de um dia</strong>' +
+            '<button class="btn btn-sm btn-outline-primary" type="button" data-action="toggle-record-form" data-form-state="schedule-copy" data-form-target="schedule-copy-form-content" aria-controls="schedule-copy-form-content" aria-expanded="' +
+            String(!scheduleCopyCollapsed) + '"><i class="bi ' + (scheduleCopyCollapsed ? 'bi-plus-lg' : 'bi-dash-lg') + ' me-1" aria-hidden="true"></i>' +
+            (scheduleCopyCollapsed ? 'Expandir formulário' : 'Recolher formulário') + '</button></div><div id="schedule-copy-form-content" class="card-body"' +
+            (scheduleCopyCollapsed ? ' hidden' : '') + '>' +
             '<p class="text-muted">Copie todos os períodos, incluindo intervalos, para outros dias. Horários que coincidirem ou se sobrepuserem aos já cadastrados serão ignorados.</p>' +
             '<form id="copy-schedule-form"><div class="row g-3 align-items-end">' +
             '<div class="col-md-4"><label class="form-label" for="copy-schedule-source">Copiar horários de</label><select class="form-select" id="copy-schedule-source" name="source" required>' +
@@ -3160,42 +3584,56 @@
         const bulkDemandForm = route === 'demandas' ? renderBulkDemandForm() : '';
         const coverage = route === 'vinculos' ? renderVinculoCoverage() : '';
         const availabilityPlanning = route === 'disponibilidade' ? renderAvailabilityPlanning() : '';
-        const spreadsheetTools = '<div class="card mb-4"><div class="card-header">Editar registros com planilha</div><div class="card-body">' +
-            '<p class="text-muted module-guidance">Baixe o XLSX preenchido para editar registros; preserve o ID para atualizá-los ou deixe vazio para criar novos.</p>' +
+        const moduleInsights = renderModuleInsights(route, records, scheduleAssignments);
+        const recordFormCollapsed = !isEditing && collapsedRecordForms[route] !== false;
+        const spreadsheetTools = '<section class="spreadsheet-tool-block"><div class="spreadsheet-tool-heading"><i class="bi bi-pencil-square" aria-hidden="true"></i>' +
+            '<div><h2>Editar registros com planilha</h2><p>Baixe a planilha atual, faça as alterações e envie o arquivo editado.</p></div></div>' +
+            '<p class="small text-muted">Preserve o ID para atualizar um registro existente. Deixe-o vazio somente se quiser criar um novo registro.</p>' +
             '<div class="d-flex flex-wrap gap-2"><button class="btn btn-outline-primary" type="button" data-action="download-current-spreadsheet"><i class="bi bi-file-earmark-spreadsheet me-1"></i>Baixar XLSX preenchido</button>' +
             '<button class="btn btn-outline-secondary" type="button" data-action="pick-current-spreadsheet"><i class="bi bi-upload me-1"></i>Enviar XLSX editado</button>' +
-            '<input id="current-spreadsheet-file" class="d-none" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></div></div></div>';
+            '<input id="current-spreadsheet-file" class="d-none" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></div></section>';
         const importGuidance = route === 'disciplinas' || route === 'turmas'
             ? (readRecords(KEYS.cursos).length
                 ? 'A lista de cursos do XLSX reflete os cursos cadastrados no momento em que o modelo é baixado.'
                 : 'Cadastre cursos antes de baixar o XLSX para incluir as opções de curso no menu suspenso.')
             : 'No XLSX, o status também tem lista suspensa.';
         const importTools = catalogImportSchemas[route]
-            ? '<div class="card mb-4"><div class="card-header">Importar cadastro por planilha</div><div class="card-body">' +
-            '<p class="text-muted module-guidance">Use o modelo para preencher os registros e revise a prévia antes de aplicar. IDs existentes atualizam registros; IDs vazios criam novos.</p>' +
+            ? '<section class="spreadsheet-tool-block"><div class="spreadsheet-tool-heading"><i class="bi bi-file-earmark-arrow-down" aria-hidden="true"></i>' +
+            '<div><h2>Importar cadastro por planilha</h2><p>Baixe um modelo, preencha os dados e envie o arquivo para revisar a prévia.</p></div></div>' +
             '<div class="d-flex flex-wrap gap-2"><button class="btn btn-outline-primary" type="button" data-action="download-catalog-template" data-format="xlsx"><i class="bi bi-file-earmark-spreadsheet me-1"></i>Baixar modelo XLSX com listas</button>' +
             '<button class="btn btn-outline-secondary" type="button" data-action="download-catalog-template" data-format="csv"><i class="bi bi-download me-1"></i>Baixar modelo CSV</button>' +
             '<button class="btn btn-primary" type="button" data-action="pick-catalog-import"><i class="bi bi-upload me-1"></i>Enviar CSV ou XLSX</button>' +
             '<input id="catalog-import-file" class="d-none" type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></div>' +
-            '<div class="form-text mt-2">' + h(importGuidance) + (route === 'professores' ? ' Para professores, o XLSX também oferece listas de titulação, carga semanal e limite diário.' : '') + ' CSV não oferece menus suspensos.</div></div></div>'
+            '<div class="form-text mt-2">' + h(importGuidance) + (route === 'professores' ? ' Para professores, o XLSX também oferece listas de titulação, carga semanal e limite diário.' : '') + ' CSV não oferece menus suspensos.</div></section>'
             : '';
+        const spreadsheetHub = '<details class="card mb-4 spreadsheet-tools-card"><summary class="card-header spreadsheet-tools-summary">' +
+            '<span><strong><i class="bi bi-file-earmark-spreadsheet me-2" aria-hidden="true"></i>Importar ou editar com planilhas</strong>' +
+            '<small>Escolha uma opção; a prévia permite conferir os dados antes de aplicá-los.</small></span>' +
+            '<i class="bi bi-chevron-down" aria-hidden="true"></i></summary><div class="card-body"><div class="spreadsheet-tools-grid">' +
+            importTools + spreadsheetTools + '</div></div></details>';
         const semesterTools = ['grupos', 'demandas', 'vinculos', 'disponibilidade', 'eventos'].includes(route)
             ? renderSemesterTools()
             : '';
         return pageHeader(spec.title, spec.icon, descriptionFor(route), '', 'records') +
-            semesterTools +
+            moduleInsights +
+            schedulePlanning +
+            coverage +
             availabilityPlanning +
-            importTools +
-            spreadsheetTools +
+            semesterTools +
+            spreadsheetHub +
             renderSpreadsheetImport(route) +
             renderCatalogImport(route) +
-            coverage +
             bulkDemandForm +
-            schedulePlanning +
-            '<div class="card mb-4"><div class="card-header">' + (isEditing ? 'Editar registro' : 'Novo registro') + '</div><div class="card-body">' +
+            '<section class="card mb-4 record-form-card"><div class="card-header d-flex align-items-center justify-content-between gap-2">' +
+            '<strong>' + (isEditing ? 'Editar registro' : 'Novo registro') + '</strong>' +
+            '<button class="btn btn-sm btn-outline-primary no-print" type="button" data-action="toggle-record-form" data-form-state="' + h(route) +
+            '" data-form-target="record-form-content" aria-controls="record-form-content" aria-expanded="' + String(!recordFormCollapsed) + '"><i class="bi ' +
+            (recordFormCollapsed ? 'bi-plus-lg' : 'bi-dash-lg') + ' me-1" aria-hidden="true"></i>' +
+            (recordFormCollapsed ? (isEditing ? 'Mostrar formulário' : 'Expandir formulário') : 'Recolher formulário') +
+            '</button></div><div class="card-body"' + (recordFormCollapsed ? ' hidden' : '') + ' id="record-form-content">' +
             '<form id="record-form" data-route="' + route + '"><div class="row g-3">' + fields + '</div>' +
             '<div class="d-flex gap-2 mt-3"><button class="btn btn-primary" type="submit"><i class="bi bi-save me-1"></i>' + (isEditing ? 'Salvar alterações' : 'Salvar') + '</button>' +
-            (isEditing ? '<button class="btn btn-outline-secondary" type="button" data-action="cancel-edit">Cancelar</button>' : '') + '</div></form></div></div>' +
+            (isEditing ? '<button class="btn btn-outline-secondary" type="button" data-action="cancel-edit">Cancelar</button>' : '') + '</div></form></div></section>' +
             scheduleCopy +
             '<div class="card module-records-card"><div class="card-header d-flex align-items-center justify-content-between gap-2 flex-wrap"><strong>Registros (<span id="table-visible-count">' + records.length + '</span>)' +
             (route === 'demandas' ? ' · <span id="demand-visible-lessons">' + totalDemandLessons + '</span> aulas semanais previstas' : '') + '</strong>' +
@@ -3249,6 +3687,7 @@
             ],
             vinculos: [
                 { name: 'professor_id', label: 'Professor', type: 'select' },
+                { name: 'co_professor_id', label: 'Segundo professor', type: 'select', optionsFrom: 'professores', optional: true },
                 { name: 'disciplina_id', label: 'Disciplina', type: 'select' },
                 { name: 'curso_id', label: 'Curso', type: 'select' }
             ],
@@ -3322,7 +3761,8 @@
             curso_id: KEYS.cursos,
             disciplina_id: KEYS.disciplinas,
             turma_id: KEYS.turmas,
-            professor_id: KEYS.professores
+            professor_id: KEYS.professores,
+            co_professor_id: KEYS.professores
         };
         if (idLookups[name]) return nameById(idLookups[name], value, 'Registro ' + value);
         if (route === 'disponibilidade' && name === 'tipo') {
@@ -3434,7 +3874,12 @@
             }).join('')
             : '<p class="text-muted mb-0">Cadastre turmas antes de criar demandas em lote.</p>';
         const disciplineOptions = fieldOptions(specs.demandas.fields.find(function (field) { return field.name === 'disciplina_id'; }));
-        return '<div class="card mb-4"><div class="card-header">Aplicar a várias turmas</div><div class="card-body">' +
+        const collapsed = collapsedRecordForms['bulk-demand'] !== false;
+        return '<div class="card mb-4"><div class="card-header d-flex justify-content-between align-items-center gap-2"><strong>Aplicar a várias turmas</strong>' +
+            '<button class="btn btn-sm btn-outline-primary" type="button" data-action="toggle-record-form" data-form-state="bulk-demand" data-form-target="bulk-demand-form-content" aria-controls="bulk-demand-form-content" aria-expanded="' +
+            String(!collapsed) + '"><i class="bi ' + (collapsed ? 'bi-plus-lg' : 'bi-dash-lg') + ' me-1" aria-hidden="true"></i>' +
+            (collapsed ? 'Expandir formulário' : 'Recolher formulário') + '</button></div><div class="card-body"' +
+            (collapsed ? ' hidden' : '') + ' id="bulk-demand-form-content">' +
             '<p class="text-muted">Selecione as turmas que terão a mesma disciplina e quantidade de aulas semanais.</p>' +
             '<form id="bulk-demand-form"><fieldset class="mb-3"><legend class="form-label">Turmas</legend>' +
             '<div class="d-flex justify-content-end mb-2"><button class="btn btn-sm btn-outline-secondary" type="button" data-action="toggle-demand-classes">Marcar/desmarcar todas</button></div>' +
@@ -3597,6 +4042,9 @@
         }).sort(function (a, b) {
             return String(a.hora_inicio).localeCompare(String(b.hora_inicio)) || String(a.hora_fim).localeCompare(String(b.hora_fim));
         });
+        const slotsById = new Map(sorted.map(function (slot) {
+            return [String(slot.id), slot];
+        }));
         if (turmaId && !sorted.length) {
             return '<div class="empty-state py-4"><i class="bi bi-calendar-x"></i>Nenhum horário de aula cadastrado para o turno ' +
                 h(turma && turma.periodo || 'da turma') + '.</div>';
@@ -3648,8 +4096,15 @@
                         : 'Clique com o botão direito para abrir o formulário de evento/peculiaridade') + '"'
                     : '';
                 const atSlot = assignments.filter(function (item) {
-                    return String(item.horario_id) === String(slot.id) && String(item.dia_semana) === day &&
-                        (!turmaId || String(item.turma_id) === String(turmaId));
+                    if (String(item.dia_semana) !== day ||
+                        (turmaId && String(item.turma_id) !== String(turmaId))) return false;
+                    if (String(item.horario_id) === String(slot.id)) return true;
+                    if (turmaId) return false;
+                    const assignmentSlot = slotsById.get(String(item.horario_id));
+                    return Boolean(assignmentSlot &&
+                        String(assignmentSlot.dia_semana) === day &&
+                        String(assignmentSlot.hora_inicio) === times[0] &&
+                        String(assignmentSlot.hora_fim) === times[1]);
                 });
                 const hasHiddenAssignment = Boolean(editable && turmaId && allAssignments.some(function (item) {
                     return String(item.turma_id) === String(turmaId) &&
@@ -3700,7 +4155,7 @@
                 const entries = atSlot.map(function (assignment) {
                     const disciplineId = assignment.disciplina_id;
                     const disciplineName = assignment.disciplina_nome || nameById(KEYS.disciplinas, disciplineId, 'Disciplina');
-                    const teacherName = assignment.professor_nome || nameById(KEYS.professores, assignment.professor_id, 'Professor');
+                    const teacherName = assignmentTeacherDisplay(assignment);
                     const className = nameById(KEYS.turmas, assignment.turma_id, 'Turma');
                     const entry = '<strong>' + h(disciplineName) + '</strong><small>' + (turmaId ? h(teacherName) : h(className + ' · ' + teacherName)) + '</small>';
                     return editable
@@ -3718,6 +4173,10 @@
     function renderClassSchedules(turmas, slots, assignments, editable, teacherId, protections, allowProtection, allowInjection, injectionProtections, injectionAssignments, showProtectionMarksOnly) {
         if (!turmas.length) return '<div class="empty-state"><i class="bi bi-people"></i>Cadastre turmas ativas para montar as grades.</div>';
         if (!slots.length) return '<div class="empty-state"><i class="bi bi-calendar-x"></i>Cadastre os horários de aula para montar as grades.</div>';
+        const teacherIds = Array.isArray(teacherId)
+            ? teacherId.filter(Boolean).map(String)
+            : teacherId ? [String(teacherId)] : [];
+        const hasTeacherFilter = teacherIds.length > 0;
         const cards = turmas.map(function (turma) {
             const turmaAssignments = assignments.filter(function (item) { return String(item.turma_id) === String(turma.id); });
             const demand = getDemandsForClass(turma.id).reduce(function (sum, item) { return sum + item.aulas_semanais; }, 0);
@@ -3731,7 +4190,7 @@
             const injectionPending = Math.max(0, demand - injectionClassAssignments.length);
             const status = showProtectionMarksOnly
                 ? '<span class="badge text-bg-info">' + h(gradeProtectionTypeLabel({ tipo_marcacao: gradeProtectionFilter })) + '</span>'
-                : teacherId ? '<span class="badge text-bg-info">Professor filtrado</span>'
+                : hasTeacherFilter ? '<span class="badge text-bg-info">Professor(es) filtrado(s)</span>'
                 : gradeDisciplineFilter ? '<span class="badge text-bg-info">Disciplina filtrada</span>'
                 : !demand ? '<span class="badge text-bg-secondary">Sem demanda</span>'
                     : pending ? '<span class="badge text-bg-warning">' + pending + ' pendente(s)</span>'
@@ -3739,7 +4198,7 @@
                             : '<span class="badge text-bg-success">Completa</span>';
             const classSummary = showProtectionMarksOnly
                 ? classProtectionCount + (classProtectionCount === 1 ? ' marcação' : ' marcações')
-                : teacherId ? turmaAssignments.length + ' aula(s) do professor'
+                : hasTeacherFilter ? turmaAssignments.length + ' aula(s) dos professores filtrados'
                     : gradeDisciplineFilter ? turmaAssignments.length + ' aula(s) da disciplina filtrada'
                         : turmaAssignments.length + ' / ' + demand + ' aula(s)';
             return '<section class="card grade-class-card" data-class-id="' + h(turma.id) + '"><div class="card-header d-flex justify-content-between align-items-center gap-2 flex-wrap">' +
@@ -3750,6 +4209,363 @@
                 ) + '</div></section>';
         }).join('');
         return '<div class="grade-class-schedules">' + cards + '</div>';
+    }
+
+    function renderCoTeachingSummary(assignments) {
+        const pairs = new Map();
+        (assignments || []).forEach(function (assignment) {
+            const coTeacher = getAssignmentCoTeacher(assignment);
+            if (!coTeacher) return;
+            const primaryId = String(assignment.professor_id || '');
+            const secondaryId = String(coTeacher.id || '');
+            if (!primaryId || !secondaryId || primaryId === secondaryId) return;
+            const key = [primaryId, secondaryId].sort().join('|');
+            let pair = pairs.get(key);
+            if (!pair) {
+                pair = {
+                    teacherIds: new Set(),
+                    names: [
+                        assignment.professor_nome || nameById(KEYS.professores, primaryId, 'Professor'),
+                        coTeacher.nome || nameById(KEYS.professores, secondaryId, 'Professor')
+                    ],
+                    classes: new Set(),
+                    lessons: 0
+                };
+                pairs.set(key, pair);
+            }
+            pair.teacherIds.add(primaryId);
+            pair.teacherIds.add(secondaryId);
+            pair.classes.add(String(assignment.turma_id || ''));
+            pair.lessons += 1;
+        });
+        const entries = Array.from(pairs.values()).sort(function (a, b) {
+            return b.lessons - a.lessons || a.names.join(' / ').localeCompare(b.names.join(' / '), 'pt-BR');
+        });
+        const maxLessons = entries.reduce(function (max, pair) {
+            return Math.max(max, pair.lessons);
+        }, 0);
+        const teacherIds = new Set();
+        entries.forEach(function (pair) {
+            pair.teacherIds.forEach(function (id) { teacherIds.add(id); });
+        });
+        const rows = entries.map(function (pair) {
+            const percentage = Math.round(pair.lessons / maxLessons * 100);
+            return '<li class="co-teaching-summary-row"><div class="co-teaching-summary-label"><strong>' +
+                h(pair.names.join(' / ')) + '</strong><span>' + pair.lessons + ' aula(s) · ' +
+                pair.classes.size + ' turma(s)</span></div><div class="co-teaching-summary-track" role="img" aria-label="' +
+                pair.lessons + ' aulas compartilhadas"><span style="width:' + percentage + '%"></span></div></li>';
+        }).join('');
+        return '<section class="co-teaching-summary" aria-label="Resumo de professores em co-docência">' +
+            '<div class="co-teaching-summary-heading"><span class="co-teaching-summary-icon"><i class="bi bi-people" aria-hidden="true"></i></span>' +
+            '<div><h3>Professores com co-docência</h3><p>' + entries.length + ' parceria(s) · ' + teacherIds.size +
+            ' professor(es) · ' + entries.reduce(function (sum, pair) { return sum + pair.lessons; }, 0) +
+            ' aula(s) compartilhada(s)</p></div></div>' +
+            (rows ? '<ul class="co-teaching-summary-list">' + rows + '</ul>' :
+                '<p class="co-teaching-summary-empty">Ainda não há aulas compartilhadas nesta visualização.</p>') +
+            '</section>';
+    }
+
+    let gradeClassFocusIndex = 0;
+    let schoolDaySummaryDate = null;
+    let schoolDaySummaryTeacherId = '';
+
+    function updateGradeClassFocus(index) {
+        const dialog = document.getElementById('grade-class-focus-dialog');
+        const content = document.getElementById('grade-class-focus-content');
+        const title = document.getElementById('grade-class-focus-title');
+        const position = document.getElementById('grade-class-focus-position');
+        const select = document.getElementById('grade-class-focus-select');
+        if (!dialog || !content || !title || !position || !select) {
+            throw new Error('A apresentação de horários por turma não está disponível.');
+        }
+        const cards = Array.from(document.querySelectorAll('#grade-schedule-content .grade-class-card'));
+        if (!cards.length) throw new Error('Não há horários de turmas disponíveis para apresentar.');
+        gradeClassFocusIndex = ((index % cards.length) + cards.length) % cards.length;
+        select.innerHTML = cards.map(function (card, cardIndex) {
+            const heading = card.querySelector('.card-header strong');
+            const name = heading ? heading.textContent.trim() : 'Turma ' + (cardIndex + 1);
+            return '<option value="' + cardIndex + '">' + h(name) + '</option>';
+        }).join('');
+        select.value = String(gradeClassFocusIndex);
+        const source = cards[gradeClassFocusIndex];
+        const className = source.querySelector('.card-header strong');
+        title.textContent = className ? className.textContent.trim() : 'Horário da turma';
+        position.textContent = 'Turma ' + (gradeClassFocusIndex + 1) + ' de ' + cards.length;
+        content.replaceChildren(source.cloneNode(true));
+    }
+
+    function openGradeClassFocus() {
+        const dialog = document.getElementById('grade-class-focus-dialog');
+        updateGradeClassFocus(0);
+        if (!dialog.open) dialog.showModal();
+    }
+
+    function openSchoolDaySummary() {
+        schoolDaySummaryDate = new Date();
+        schoolDaySummaryTeacherId = '';
+        renderSchoolDaySummary();
+        const dialog = document.getElementById('school-day-summary-dialog');
+        if (!dialog) throw new Error('O resumo diário da escola não está disponível.');
+        if (!dialog.open) dialog.showModal();
+    }
+
+    function shiftSchoolDaySummaryDate(offset) {
+        if (!schoolDaySummaryDate) schoolDaySummaryDate = new Date();
+        schoolDaySummaryDate.setDate(schoolDaySummaryDate.getDate() + offset);
+        renderSchoolDaySummary();
+    }
+
+    function renderSchoolDaySummary() {
+        const dateLabel = document.getElementById('school-day-summary-date');
+        const content = document.getElementById('school-day-summary-content');
+        const teacherSelect = document.getElementById('school-day-summary-teacher-filter');
+        if (!dateLabel || !content || !teacherSelect) {
+            throw new Error('O resumo diário da escola não está disponível.');
+        }
+        const date = schoolDaySummaryDate ? new Date(schoolDaySummaryDate.getTime()) : new Date();
+        const dateKey = declarationDateValue(date);
+        const day = DAYS[(date.getDay() + 6) % 7];
+        const isToday = dateKey === declarationDateValue(new Date());
+        const semester = getSemester();
+        const state = readSimulation(semester);
+        const baseAssignments = state.assignments || [];
+        const scheduleSlots = getGradeScheduleSlots(state);
+        const slotsById = new Map(scheduleSlots.map(function (slot) {
+            return [String(slot.id), slot];
+        }));
+        const substitutions = readRecords(KEYS.substituicoes).filter(function (record) {
+            return String(record.semestre_letivo || '') === semester;
+        });
+        const activeClassIds = new Set(activeRecords(KEYS.turmas, ['ativa', 'ativo']).map(function (turma) {
+            return String(turma.id);
+        }));
+        const currentAssignments = getCurrentGradeAssignments(baseAssignments, semester, dateKey)
+            .filter(function (assignment) {
+                return String(assignment.dia_semana || '') === day &&
+                    activeClassIds.has(String(assignment.turma_id));
+            });
+        const baseAssignmentsById = new Map(baseAssignments.map(function (assignment) {
+            return [String(assignment.id), assignment];
+        }));
+        const substitutionsById = new Map(substitutions.map(function (record) {
+            return [String(record.id), record];
+        }));
+        const teachers = readRecords(KEYS.professores).slice().sort(function (a, b) {
+            return String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR', { sensitivity: 'base' });
+        });
+        if (schoolDaySummaryTeacherId && !teachers.some(function (teacher) {
+            return String(teacher.id) === schoolDaySummaryTeacherId;
+        })) schoolDaySummaryTeacherId = '';
+        teacherSelect.innerHTML = '<option value="">Todos os professores</option>' + teachers.map(function (teacher) {
+            const inactive = teacher.status && !['ativo', 'ativa'].includes(String(teacher.status).toLowerCase());
+            return '<option value="' + h(teacher.id) + '">' + h((teacher.nome || 'Professor') +
+                (inactive ? ' (Inativo)' : '')) + '</option>';
+        }).join('');
+        teacherSelect.value = schoolDaySummaryTeacherId;
+        const items = [];
+        const absentTeachers = new Map();
+        const scheduledTeacherIds = new Set();
+        currentAssignments.forEach(function (assignment) {
+            const original = baseAssignmentsById.get(String(assignment.id)) || assignment;
+            const slot = slotsById.get(String(assignment.horario_id)) || {};
+            const turma = findById(KEYS.turmas, assignment.turma_id);
+            const disciplineName = assignment.disciplina_nome ||
+                nameById(KEYS.disciplinas, assignment.disciplina_id, 'Disciplina');
+            const className = turma ? turma.nome : nameById(KEYS.turmas, assignment.turma_id, 'Turma');
+            const substitution = assignment.substituicao_id
+                ? substitutionsById.get(String(assignment.substituicao_id))
+                : null;
+            let substitutionInfo = '';
+            if (substitution) {
+                const originalTeacherId = substitution.professor_original_id || original.professor_id;
+                const originalTeacherName = original.professor_nome ||
+                    nameById(KEYS.professores, originalTeacherId, 'Professor');
+                const replacementTeacherName = assignment.professor_nome ||
+                    nameById(KEYS.professores, assignment.professor_id, 'Professor');
+                absentTeachers.set(String(originalTeacherId), originalTeacherName);
+                substitutionInfo = '<span class="school-day-substitution">' +
+                    h(originalTeacherName + ' substituído por ' + replacementTeacherName) + '</span>';
+            }
+            assignmentTeacherIds(assignment).forEach(function (teacherId) {
+                scheduledTeacherIds.add(String(teacherId));
+            });
+            items.push({
+                start: slot.hora_inicio || assignment.hora_inicio || '--:--',
+                end: slot.hora_fim || assignment.hora_fim || '',
+                className: className,
+                classId: String(assignment.turma_id),
+                teacherIds: assignmentTeacherIds(assignment).map(String),
+                html: '<div class="school-day-entry"><div class="school-day-entry-heading"><strong>' +
+                    h(disciplineName) + '</strong><span class="badge text-bg-primary">' +
+                    h(className || 'Turma') + '</span></div><p>' + h(assignmentTeacherDisplay(assignment)) +
+                    '</p>' + substitutionInfo + '</div>'
+            });
+        });
+        const dayProtections = getGradeProtections(semester).filter(function (protection) {
+            return String(protection.dia_semana || '') === day &&
+                activeClassIds.has(String(protection.turma_id));
+        });
+        dayProtections.forEach(function (protection) {
+            const slot = slotsById.get(String(protection.horario_id)) || {};
+            const className = nameById(KEYS.turmas, protection.turma_id, 'Turma');
+            const type = gradeProtectionType(protection);
+            const typeClass = type === 'evento' ? 'text-bg-info' : 'text-bg-secondary';
+            const label = gradeProtectionTypeLabel(protection);
+            const protectionName = protection.peculiaridade_nome ||
+                (type === 'peculiaridade'
+                    ? nameById(KEYS.peculiaridades, protection.peculiaridade_id, 'Protegido')
+                    : label);
+            const relatedTeacherIds = currentAssignments.filter(function (assignment) {
+                return String(assignment.turma_id) === String(protection.turma_id) &&
+                    String(assignment.horario_id) === String(protection.horario_id);
+            }).reduce(function (ids, assignment) {
+                return ids.concat(assignmentTeacherIds(assignment).map(String));
+            }, []);
+            items.push({
+                start: slot.hora_inicio || '--:--',
+                end: slot.hora_fim || '',
+                className: className,
+                classId: String(protection.turma_id),
+                teacherIds: relatedTeacherIds,
+                html: '<div class="school-day-entry school-day-entry-mark"><div class="school-day-entry-heading"><strong>' +
+                    h(protectionName) + '</strong><span class="badge ' + typeClass + '">' +
+                    h(label) + '</span></div><p>' + h(className) + '</p></div>'
+            });
+        });
+        const selectedTeacherId = String(schoolDaySummaryTeacherId || '');
+        const selectedTeacher = teachers.find(function (teacher) {
+            return String(teacher.id) === selectedTeacherId;
+        });
+        const visibleItems = selectedTeacherId
+            ? items.filter(function (item) { return item.teacherIds.includes(selectedTeacherId); })
+            : items;
+        const groups = new Map();
+        visibleItems.sort(function (a, b) {
+            return String(a.start).localeCompare(String(b.start)) ||
+                String(a.className || '').localeCompare(String(b.className || ''), 'pt-BR');
+        }).forEach(function (item) {
+            const key = item.start + '|' + item.end;
+            if (!groups.has(key)) groups.set(key, { start: item.start, end: item.end, entries: [] });
+            groups.get(key).entries.push(item.html);
+        });
+        const timeline = Array.from(groups.values()).map(function (group) {
+            return '<details class="school-day-time-group"><summary><strong>' + h(group.start) +
+                (group.end ? '–' + h(group.end) : '') + '</strong><span>' + group.entries.length +
+                (group.entries.length === 1 ? ' item' : ' itens') + '</span><i class="bi bi-chevron-down" aria-hidden="true"></i></summary>' +
+                '<div class="school-day-time-entries">' + group.entries.join('') + '</div></details>';
+        }).join('');
+        let teacherNowStatus = '<div class="school-day-teacher-now"><strong>Localizar professor</strong>' +
+            '<p>Selecione um professor para consultar a localização prevista pela grade.</p></div>';
+        if (selectedTeacher) {
+            const teacherAssignments = currentAssignments.filter(function (assignment) {
+                return assignmentTeacherIds(assignment).some(function (id) {
+                    return String(id) === selectedTeacherId;
+                });
+            });
+            const replacedOutAssignments = currentAssignments.filter(function (assignment) {
+                const original = baseAssignmentsById.get(String(assignment.id));
+                return Boolean(assignment.substituicao_id) && original &&
+                    String(original.professor_id) === selectedTeacherId;
+            });
+            if (!isToday) {
+                teacherNowStatus = '<div class="school-day-teacher-now"><strong>' +
+                    h(selectedTeacher.nome || 'Professor') + '</strong><p>Data selecionada: ' +
+                    teacherAssignments.length + ' aula(s) escalada(s).' +
+                    (replacedOutAssignments.length
+                        ? ' ' + replacedOutAssignments.length + ' aula(s) estão cobertas por substituição.'
+                        : '') + ' Volte para hoje para consultar o horário atual.</p></div>';
+            } else {
+                const now = new Date();
+                const currentTime = String(now.getHours()).padStart(2, '0') + ':' +
+                    String(now.getMinutes()).padStart(2, '0');
+                const getAssignmentSlot = function (assignment) {
+                    return slotsById.get(String(assignment.horario_id)) || {};
+                };
+                const isCurrentPeriod = function (assignment) {
+                    const slot = getAssignmentSlot(assignment);
+                    return String(slot.hora_inicio || assignment.hora_inicio || '') <= currentTime &&
+                        currentTime < String(slot.hora_fim || assignment.hora_fim || '');
+                };
+                const currentLessons = teacherAssignments.filter(isCurrentPeriod);
+                const currentReplacements = replacedOutAssignments.filter(isCurrentPeriod);
+                const describeAssignment = function (assignment) {
+                    const slot = getAssignmentSlot(assignment);
+                    const className = nameById(KEYS.turmas, assignment.turma_id, 'Turma');
+                    const discipline = assignment.disciplina_nome ||
+                        nameById(KEYS.disciplinas, assignment.disciplina_id, 'Disciplina');
+                    return h(className + ' · ' + discipline + ' · ' +
+                        (slot.hora_inicio || assignment.hora_inicio || '--:--') + '–' +
+                        (slot.hora_fim || assignment.hora_fim || '--:--'));
+                };
+                if (currentLessons.length) {
+                    teacherNowStatus = '<div class="school-day-teacher-now is-scheduled"><strong>' +
+                        h(selectedTeacher.nome || 'Professor') + ' · previsto em aula agora</strong><ul>' +
+                        currentLessons.map(function (assignment) {
+                            return '<li>' + describeAssignment(assignment) + '</li>';
+                        }).join('') + '</ul><small>Localização estimada pela Grade; isso não confirma presença física.</small></div>';
+                } else if (currentReplacements.length) {
+                    teacherNowStatus = '<div class="school-day-teacher-now is-substituted"><strong>' +
+                        h(selectedTeacher.nome || 'Professor') + ' · aula coberta por substituição</strong><ul>' +
+                        currentReplacements.map(function (assignment) {
+                            return '<li>' + describeAssignment(assignment) + ' · ' +
+                                h(assignment.professor_nome ||
+                                    nameById(KEYS.professores, assignment.professor_id, 'Substituto')) + '</li>';
+                        }).join('') + '</ul><small>A Grade indica a substituição, não a presença física do docente.</small></div>';
+                } else if (replacedOutAssignments.length) {
+                    teacherNowStatus = '<div class="school-day-teacher-now is-substituted"><strong>' +
+                        h(selectedTeacher.nome || 'Professor') + ' · substituição registrada hoje</strong><p>' +
+                        replacedOutAssignments.length + ' aula(s) estão sendo cobertas por outro(s) professor(es).</p>' +
+                        '<small>Localização estimada pela Grade; isso não confirma presença física.</small></div>';
+                } else if (teacherAssignments.length) {
+                    const upcoming = teacherAssignments.filter(function (assignment) {
+                        const slot = getAssignmentSlot(assignment);
+                        return String(slot.hora_inicio || assignment.hora_inicio || '') > currentTime;
+                    }).sort(function (a, b) {
+                        const slotA = getAssignmentSlot(a);
+                        const slotB = getAssignmentSlot(b);
+                        return String(slotA.hora_inicio || a.hora_inicio || '')
+                            .localeCompare(String(slotB.hora_inicio || b.hora_inicio || ''));
+                    })[0];
+                    teacherNowStatus = '<div class="school-day-teacher-now"><strong>' +
+                        h(selectedTeacher.nome || 'Professor') + '</strong><p>' +
+                        (upcoming
+                            ? 'Sem aula em andamento. Próxima aula: ' + describeAssignment(upcoming) + '.'
+                            : 'Sem aula prevista no horário atual.') +
+                        '</p><small>A indicação é baseada na Grade e não confirma presença física.</small></div>';
+                } else {
+                    teacherNowStatus = '<div class="school-day-teacher-now"><strong>' +
+                        h(selectedTeacher.nome || 'Professor') + '</strong><p>Não há aula atribuída a este professor hoje.</p>' +
+                        '<small>A Grade não registra presença física.</small></div>';
+                }
+            }
+        }
+        const lessonCount = currentAssignments.length;
+        const classCount = new Set(currentAssignments.map(function (assignment) {
+            return String(assignment.turma_id);
+        })).size;
+        const substitutionCount = currentAssignments.filter(function (assignment) {
+            return Boolean(assignment.substituicao_id);
+        }).length;
+        dateLabel.textContent = date.toLocaleDateString('pt-BR', {
+            weekday: 'long', day: 'numeric', month: 'long', year: 'numeric'
+        });
+        content.innerHTML = teacherNowStatus +
+            '<div class="school-day-summary-metrics">' +
+            '<div><span>Aulas</span><strong>' + lessonCount + '</strong></div>' +
+            '<div><span>Turmas</span><strong>' + classCount + '</strong></div>' +
+            '<div><span>Professores escalados</span><strong>' + scheduledTeacherIds.size + '</strong></div>' +
+            '<div><span>Professores substituídos</span><strong>' + absentTeachers.size + '</strong></div>' +
+            '<div><span>Aulas substituídas</span><strong>' + substitutionCount + '</strong></div>' +
+            '<div><span>Eventos e marcações</span><strong>' + dayProtections.length + '</strong></div>' +
+            '</div>' + (absentTeachers.size
+                ? '<p class="school-day-absences"><strong>Professores substituídos:</strong> ' +
+                    h(Array.from(absentTeachers.values()).join(', ')) + '</p>'
+                : '') +
+            '<p class="school-day-summary-filter-note">Os indicadores resumem a escola; os horários abaixo respeitam o filtro do professor.</p>' +
+            (timeline || '<div class="empty-state py-4"><i class="bi bi-calendar-check"></i>' +
+                (selectedTeacher
+                    ? 'Não há aulas, eventos ou marcações para este professor nesta data.'
+                    : 'Não há aulas, eventos ou marcações registrados para esta data.') + '</div>');
     }
 
     function getGradeProtections(semester) {
@@ -4302,12 +5118,19 @@
                 (!turmaId || String(item.turma_id) === String(turmaId));
         });
         if (!filtered.length) return '<div class="empty-state"><i class="bi bi-funnel"></i>Nenhuma aula desta disciplina está na grade.</div>';
-        const teacherIds = Array.from(new Set(filtered.map(function (item) { return String(item.professor_id || ''); })));
+        const teacherIds = Array.from(new Set(filtered.reduce(function (ids, item) {
+            return ids.concat(assignmentTeacherIds(item));
+        }, [])));
         const cards = teacherIds.map(function (teacherId) {
             const teacher = teachers.find(function (item) { return String(item.id) === teacherId; });
-            const teacherAssignments = filtered.filter(function (item) { return String(item.professor_id || '') === teacherId; });
+            const teacherAssignments = filtered.filter(function (item) {
+                return assignmentTeacherIds(item).includes(teacherId);
+            });
             const name = teacher ? teacher.nome : (teacherAssignments[0].professor_nome || 'Sem professor');
-            return '<section class="card grade-teacher-card"><div class="card-header d-flex justify-content-between align-items-center gap-2"><strong>' + h(name) + '</strong><span class="badge text-bg-primary">' + teacherAssignments.length + ' aula(s)</span></div>' +
+            const load = getTeacherLoadTotals(teacherAssignments).get(teacherId) || 0;
+            const shared = teacherAssignments.some(function (item) { return Boolean(item.co_professor_id); });
+            return '<section class="card grade-teacher-card"><div class="card-header d-flex justify-content-between align-items-center gap-2"><strong>' + h(name) +
+                (shared ? ' <span class="shared-teacher-badge">Co-docência</span>' : '') + '</strong><span class="badge text-bg-primary">' + load + ' aula(s)</span></div>' +
                 '<div class="card-body">' + renderWeeklyGrid(slots, teacherAssignments, turmaId || null, editable, protections) + '</div></section>';
         }).join('');
         return '<div class="grade-teacher-schedules">' + cards + '</div>';
@@ -4346,10 +5169,15 @@
                 (!workloadTurmaFilter || String(item.turma_id) === workloadTurmaFilter) &&
                 (!workloadDisciplineFilter || String(item.disciplina_id) === workloadDisciplineFilter);
         });
-        const scopedTeacherIds = new Set(scopedAssignments.map(function (item) { return String(item.professor_id); }));
+        const scopedTeacherIds = new Set(scopedAssignments.reduce(function (ids, item) {
+            return ids.concat(assignmentTeacherIds(item));
+        }, []));
+        const assignmentLoads = getTeacherLoadTotals(assignments);
         const hasScopeFilter = Boolean(workloadCourseFilter || workloadTurmaFilter || workloadDisciplineFilter);
         const teacherMetrics = new Map(sortedTeachers.map(function (professor) {
-            const teacherAssignments = assignments.filter(function (item) { return String(item.professor_id) === String(professor.id); });
+            const teacherAssignments = assignments.filter(function (item) {
+                return assignmentTeacherIds(item).includes(String(professor.id));
+            });
             const weeklyLimit = Number(professor.carga_horaria_semanal == null ? 40 : professor.carga_horaria_semanal);
             const dailyLimit = Number(professor.limite_aulas_dia == null ? 5 : professor.limite_aulas_dia);
             const dailyCounts = DAYS.map(function (day) {
@@ -4357,6 +5185,12 @@
             });
             return [String(professor.id), {
                 assignments: teacherAssignments,
+                weeklyLoad: assignmentLoads.get(String(professor.id)) || 0,
+                dailyCounts: dailyCounts,
+                compartilhada: teacherAssignments.some(function (assignment) {
+                    return Boolean(getAssignmentCoTeacher(assignment)) &&
+                        assignmentTeacherIds(assignment).includes(String(professor.id));
+                }),
                 weeklyLimit: weeklyLimit,
                 dailyLimit: dailyLimit,
                 dailyMax: Math.max.apply(null, dailyCounts.concat([0]))
@@ -4366,9 +5200,9 @@
             if (workloadTeacherFilter && String(teacher.id) !== workloadTeacherFilter) return false;
             if (hasScopeFilter && !scopedTeacherIds.has(String(teacher.id))) return false;
             const metrics = teacherMetrics.get(String(teacher.id));
-            if (workloadStatusFilter === 'above-weekly' && metrics.assignments.length <= metrics.weeklyLimit) return false;
+            if (workloadStatusFilter === 'above-weekly' && metrics.weeklyLoad <= metrics.weeklyLimit) return false;
             if (workloadStatusFilter === 'above-daily' && metrics.dailyMax <= metrics.dailyLimit) return false;
-            if (workloadStatusFilter === 'below-declared' && metrics.assignments.length >= metrics.weeklyLimit) return false;
+            if (workloadStatusFilter === 'below-declared' && metrics.weeklyLoad >= metrics.weeklyLimit) return false;
             return true;
         });
         const teacherOptions = '<option value="">Todos os professores</option>' + sortedTeachers.map(function (teacher) {
@@ -4393,22 +5227,24 @@
             '<option value="below-declared"' + (workloadStatusFilter === 'below-declared' ? ' selected' : '') + '>Abaixo da carga declarada</option>';
         const rows = visibleTeachers.map(function (professor) {
             const metrics = teacherMetrics.get(String(professor.id));
-            const teacherAssignments = metrics.assignments;
+            const weeklyLoad = metrics.weeklyLoad;
             const weeklyLimit = metrics.weeklyLimit;
             const dailyLimit = metrics.dailyLimit;
             const dailyMax = metrics.dailyMax;
-            const percent = weeklyLimit > 0 ? Math.min(100, Math.round(teacherAssignments.length / weeklyLimit * 100)) : (teacherAssignments.length ? 100 : 0);
-            const status = teacherAssignments.length > weeklyLimit
+            const percent = weeklyLimit > 0 ? Math.min(100, Math.round(weeklyLoad / weeklyLimit * 100)) : (weeklyLoad ? 100 : 0);
+            const status = weeklyLoad > weeklyLimit
                 ? '<span class="badge text-bg-danger">Acima do limite</span>'
-                : teacherAssignments.length === weeklyLimit
+                : weeklyLoad === weeklyLimit
                     ? '<span class="badge text-bg-warning">No limite</span>'
                     : '<span class="badge text-bg-success">Dentro do limite</span>';
             const dailyStatus = dailyMax > dailyLimit
                 ? '<span class="text-danger fw-semibold">' + dailyMax + ' / ' + dailyLimit + ' (acima)</span>'
                 : dailyMax + ' / ' + dailyLimit;
             const inactive = professor.status && !['ativo', 'ativa'].includes(String(professor.status).toLowerCase());
-            return '<tr><th>' + h(professor.nome || 'Professor') + (inactive ? ' <span class="badge text-bg-secondary">Inativo</span>' : '') + '</th><td><div class="d-flex justify-content-between gap-2"><span>' + teacherAssignments.length + ' / ' + weeklyLimit + '</span>' + status + '</div>' +
-                '<div class="meter mt-2"><span class="' + (teacherAssignments.length > weeklyLimit ? 'meter-over' : '') + '" style="width:' + percent + '%"></span></div></td><td>' + dailyStatus + '</td></tr>';
+            return '<tr><th>' + h(professor.nome || 'Professor') +
+                (metrics.compartilhada ? ' <span class="shared-teacher-badge">Co-docência</span>' : '') +
+                (inactive ? ' <span class="badge text-bg-secondary">Inativo</span>' : '') + '</th><td><div class="d-flex justify-content-between gap-2"><span>' + weeklyLoad + ' / ' + weeklyLimit + '</span>' + status + '</div>' +
+                '<div class="meter mt-2"><span class="' + (weeklyLoad > weeklyLimit ? 'meter-over' : '') + '" style="width:' + percent + '%"></span></div></td><td>' + dailyStatus + '</td></tr>';
         }).join('');
         return '<div class="card mb-3"><div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2"><div><strong>Carga dos professores</strong><span class="small text-muted ms-2">Aulas atribuídas / limite semanal e maior carga em um dia / limite diário</span></div>' +
             '<button class="btn btn-sm btn-outline-secondary no-print" type="button" data-action="toggle-teacher-workload" aria-controls="teacher-workload-content" aria-expanded="' +
@@ -4425,6 +5261,51 @@
             (rows || '<tr><td colspan="3" class="text-center text-muted py-4">' +
                 (sortedTeachers.length ? 'Nenhum professor corresponde ao filtro.' : 'Cadastre professores para acompanhar a carga.') + '</td></tr>') +
             '</tbody></table></div></div></div>';
+    }
+
+    function renderTeacherWorkloadChart(professores, assignments) {
+        const sortedTeachers = professores.slice().sort(function (a, b) {
+            return String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR', { sensitivity: 'base' });
+        });
+        const workloadChartRows = sortedTeachers.map(function (professor) {
+            const teacherAssignments = assignments.filter(function (assignment) {
+                return assignmentTeacherIds(assignment).includes(String(professor.id));
+            });
+            if (!teacherAssignments.length) return '';
+            const dailyBars = DAYS.map(function (day) {
+                const count = teacherAssignments.filter(function (assignment) {
+                    return String(assignment.dia_semana || '') === day;
+                }).length;
+                const dailyLimit = Number(professor.limite_aulas_dia == null ? 5 : professor.limite_aulas_dia);
+                const percentage = dailyLimit > 0
+                    ? Math.min(100, Math.round(count / dailyLimit * 100))
+                    : count ? 100 : 0;
+                const overLimit = count > dailyLimit;
+                return '<div class="workload-chart-day' + (overLimit ? ' is-over-limit' : '') + '" role="img" aria-label="' +
+                    h(day + ': ' + count + ' aula(s), limite ' + dailyLimit) + '"><span class="workload-chart-day-name">' +
+                    h(day.slice(0, 3)) + '</span><strong>' + count + '</strong><span class="workload-chart-track" aria-hidden="true">' +
+                    '<span style="width:' + percentage + '%"></span></span></div>';
+            }).join('');
+            const shared = teacherAssignments.some(function (assignment) {
+                return Boolean(getAssignmentCoTeacher(assignment));
+            });
+            return '<div class="workload-chart-row"><strong class="workload-chart-teacher">' +
+                h(professor.nome || 'Professor') + (shared ? ' <span class="shared-teacher-badge">Co-docência</span>' : '') +
+                '</strong><div class="workload-chart-days">' + dailyBars + '</div></div>';
+        }).join('');
+        const collapsed = reportWorkloadDistributionCollapsed;
+        return '<section class="card mb-3"><div class="card-header d-flex justify-content-between align-items-center gap-2 flex-wrap">' +
+            '<strong>Distribuição diária da carga docente</strong>' +
+            '<button class="btn btn-sm btn-outline-secondary" type="button" data-action="toggle-report-workload-distribution" ' +
+            'aria-controls="report-workload-distribution-content" aria-expanded="' + String(!collapsed) + '">' +
+            '<i class="bi ' + (collapsed ? 'bi-chevron-down' : 'bi-chevron-up') + ' me-1" aria-hidden="true"></i>' +
+            (collapsed ? 'Mostrar gráfico' : 'Ocultar gráfico') + '</button></div>' +
+            '<div id="report-workload-distribution-content"' + (collapsed ? ' hidden' : '') + '><div class="card-body">' +
+            '<p class="small text-muted">Aulas por dia; em co-docência, a aula aparece para os dois professores. Os filtros dos relatórios se aplicam ao gráfico.</p>' +
+            (workloadChartRows
+                ? '<div class="workload-chart-list">' + workloadChartRows + '</div>'
+                : '<p class="text-muted mb-0">Não há aulas correspondentes aos filtros atuais.</p>') +
+            '</div></div></section>';
     }
 
     function renderVinculoCoverage() {
@@ -4460,9 +5341,13 @@
         const teachers = activeRecords(KEYS.professores, ['ativo']);
         const activeTeacherIds = new Set(teachers.map(function (teacher) { return String(teacher.id); }));
         const courseLinks = links.filter(function (row) {
-            return demandedIds.has(String(row.disciplina_id)) && activeTeacherIds.has(String(row.professor_id));
+            return demandedIds.has(String(row.disciplina_id)) &&
+                (activeTeacherIds.has(String(row.professor_id)) ||
+                    activeTeacherIds.has(String(row.co_professor_id || '')));
         });
-        const linkedTeacherIds = new Set(courseLinks.map(function (row) { return String(row.professor_id); }));
+        const linkedTeacherIds = new Set(courseLinks.reduce(function (ids, row) {
+            return ids.concat([row.professor_id, row.co_professor_id].filter(Boolean).map(String));
+        }, []));
         const linkedDisciplineIds = new Set(courseLinks.map(function (row) { return String(row.disciplina_id); }));
         const disciplines = Array.from(demandedById.values()).map(function (demand) {
             return findById(KEYS.disciplinas, demand.disciplina_id) || {
@@ -4489,9 +5374,19 @@
         const emptyDemand = !demandedIds.size
             ? '<div class="alert alert-warning">Não há demandas de disciplinas para as turmas deste curso no semestre selecionado. Confira as demandas e o semestre.</div>'
             : '';
+        const coveragePercent = demandedIds.size
+            ? Math.round(linkedDisciplineIds.size / demandedIds.size * 100)
+            : 0;
+        const coverageChart = demandedIds.size
+            ? '<div class="module-coverage-summary"><div><strong>Cobertura das disciplinas demandadas</strong><span>' +
+                linkedDisciplineIds.size + ' de ' + demandedIds.size + ' com professor vinculado</span></div>' +
+                '<div class="module-coverage-track" role="img" aria-label="' + coveragePercent +
+                '% das disciplinas demandadas têm professor vinculado"><i style="width:' + coveragePercent + '%"></i></div></div>'
+            : '';
         return '<div class="card mb-4"><div class="card-header d-flex justify-content-between align-items-center gap-2 flex-wrap"><strong>Cobertura dos vínculos</strong><div class="d-flex align-items-center gap-2"><span class="badge text-bg-primary">Semestre ' + h(getSemester()) + '</span>' +
             renderDataSectionToggle('vinculo-coverage', 'Mostrar detalhes', 'Recolher detalhes') + '</div></div>' +
             '<div class="card-body">' + courseSelector + '<p class="small text-muted">Curso: ' + h(course ? course.nome : '') + ' · ' + classes.length + ' turma(s) ativa(s) · ' + demandedIds.size + ' disciplina(s) demandada(s)</p>' + emptyDemand +
+            coverageChart +
             renderDataSectionContent('vinculo-coverage', '<div class="row g-4"><div class="col-md-6"><h2 class="h6">Professores sem vínculo com as disciplinas do curso (' + (demandedIds.size ? teachersWithoutDiscipline.length : '—') + ')</h2>' + (demandedIds.size ? missingTeachers : '') + '</div>' +
                 '<div class="col-md-6"><h2 class="h6">Disciplinas demandadas sem professor (' + disciplinesWithoutTeacher.length + ')</h2>' + missingDisciplines + '</div></div>') + '</div></div>';
     }
@@ -4523,15 +5418,30 @@
         const vínculos = {};
         vínculosRaw.forEach(function (row) {
             const professor = professores.find(function (item) { return item.id === Number(row.professor_id); });
+            const coProfessor = row.co_professor_id
+                ? professores.find(function (item) { return item.id === Number(row.co_professor_id); })
+                : null;
             const disciplineId = String(Number(row.disciplina_id));
             if (!professor) return;
+            if (row.co_professor_id && String(row.co_professor_id) === String(row.professor_id)) {
+                throw new Error('O vínculo da disciplina "' +
+                    nameById(KEYS.disciplinas, row.disciplina_id, 'Disciplina') +
+                    '" indica o mesmo professor duas vezes. Corrija o vínculo antes de gerar a grade.');
+            }
+            if (row.co_professor_id && !coProfessor) {
+                throw new Error('O segundo professor do vínculo de "' +
+                    nameById(KEYS.disciplinas, row.disciplina_id, 'Disciplina') +
+                    '" não está ativo. Atualize o vínculo antes de gerar a grade.');
+            }
             if (!vínculos[disciplineId]) vínculos[disciplineId] = [];
             vínculos[disciplineId].push({
                 id: professor.id, nome: professor.nome,
                 carga_horaria_semanal: professor.carga_horaria_semanal,
                 limite_aulas_dia: professor.limite_aulas_dia,
                 grupo_ids: Array.isArray(row.grupo_ids) ? row.grupo_ids.map(Number) : [],
-                prioridade: row.prioridade || 'Não'
+                prioridade: row.prioridade || 'Não',
+                co_professor_id: coProfessor ? coProfessor.id : null,
+                co_professor_nome: coProfessor ? coProfessor.nome : ''
             });
         });
         const demandaPorTurma = {};
@@ -4587,46 +5497,107 @@
         };
     }
 
+    function formatGenerationBlockers(failure) {
+        const blockers = Array.isArray(failure.impedimentosDocentes)
+            ? failure.impedimentosDocentes
+            : [];
+        return blockers.map(function (blocker) {
+            const periodsByDay = new Map();
+            (Array.isArray(blocker.horarios) ? blocker.horarios : []).forEach(function (period) {
+                if (!periodsByDay.has(period.dia_semana)) periodsByDay.set(period.dia_semana, []);
+                periodsByDay.get(period.dia_semana).push(
+                    period.hora_inicio + (period.hora_fim ? '–' + period.hora_fim : '')
+                );
+            });
+            const periods = Array.from(periodsByDay.entries())
+                .sort(function (first, second) {
+                    return DAYS.indexOf(first[0]) - DAYS.indexOf(second[0]);
+                })
+                .map(function (entry) {
+                    return entry[0] + ': ' + entry[1].sort().join(', ');
+                });
+            const roles = Array.isArray(blocker.papeis) ? blocker.papeis.join(', ') : 'docente';
+            return blocker.professor_nome + ' (' + roles + '): ' + periods.join('; ');
+        }).join('; ');
+    }
+
+    function summarizeGenerationBlockers(report) {
+        const byTeacher = new Map();
+        (Array.isArray(report.falhas) ? report.falhas : []).forEach(function (failure) {
+            (Array.isArray(failure.impedimentosDocentes) ? failure.impedimentosDocentes : []).forEach(function (blocker) {
+                const key = String(blocker.professor_id || blocker.professor_nome) + '|' +
+                    String(blocker.professor_nome || '') + '|' +
+                    (Array.isArray(blocker.papeis) ? blocker.papeis.join(',') : '');
+                let entry = byTeacher.get(key);
+                if (!entry) {
+                    entry = {
+                        nome: blocker.professor_nome || 'Professor',
+                        papeis: Array.isArray(blocker.papeis) ? blocker.papeis : [],
+                        dias: new Set()
+                    };
+                    byTeacher.set(key, entry);
+                }
+                (Array.isArray(blocker.horarios) ? blocker.horarios : []).forEach(function (period) {
+                    if (period.dia_semana) entry.dias.add(period.dia_semana);
+                });
+            });
+        });
+        const entries = Array.from(byTeacher.values());
+        const summary = entries.slice(0, 3).map(function (entry) {
+            return entry.nome + (entry.papeis.length ? ' (' + entry.papeis.join(', ') + ')' : '') +
+                (entry.dias.size ? ' · ' + Array.from(entry.dias).sort(function (first, second) {
+                    return DAYS.indexOf(first) - DAYS.indexOf(second);
+                }).join('/') : '');
+        });
+        if (entries.length > 3) summary.push('+' + (entries.length - 3) + ' docente(s)');
+        return summary.join('; ');
+    }
+
+    function renderGradeGenerationSummary(report) {
+        if (!report) return '';
+        const pending = Number(report.totalPendentes || 0);
+        const complete = Boolean(report.completo) || pending === 0;
+        const blockers = summarizeGenerationBlockers(report);
+        return '<section class="card mb-3 grade-generation-summary" aria-label="Resultado da última geração">' +
+            '<div class="card-body d-flex flex-wrap justify-content-between align-items-center gap-3">' +
+            '<div class="grade-generation-summary-info"><div class="grade-generation-summary-heading">' +
+            '<strong>Última geração:</strong><span class="grade-generation-summary-status ' +
+            (complete ? 'is-complete' : 'is-pending') + '">' +
+            (complete ? 'completa' : pending + ' aula(s) pendente(s)') + '</span></div>' +
+            '<div class="grade-generation-summary-metrics">' +
+            '<span><i class="bi bi-calendar-check" aria-hidden="true"></i>Alocadas: <strong>' +
+            h(report.totalAtendidas || 0) + '/' + h(report.totalPrevistas || 0) + ' (' +
+            h(report.percentual == null ? 0 : report.percentual) + '%)</strong></span>' +
+            '<span><i class="bi bi-stopwatch" aria-hidden="true"></i>Tempo: <strong>' +
+            h(report.tempo || '—') + '</strong></span></div>' +
+            (blockers ? '<div class="grade-generation-summary-blockers"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i>' +
+                '<strong>Indisponibilidades:</strong> ' + h(blockers) + '</div>' : '') +
+            '</div><div class="d-flex flex-wrap gap-2">' +
+            '<a class="btn btn-outline-primary btn-sm" href="#/relatorios">Ver relatório completo</a>' +
+            '<button class="btn btn-outline-danger btn-sm" type="button" data-action="download-generation-report-pdf">' +
+            '<i class="bi bi-file-earmark-pdf me-1" aria-hidden="true"></i>PDF completo da geração</button>' +
+            '</div>' +
+            '</div></section>';
+    }
+
     function showGenerationSummary(report) {
         window.clearTimeout(generationSummaryTimer);
         const previous = document.getElementById('generation-summary');
         if (previous) previous.remove();
-        const pending = Array.isArray(report.falhas) ? report.falhas : [];
-        const causes = new Map();
-        pending.forEach(function (item) {
-            const reason = String(item.motivo || 'O gerador não informou uma causa específica.');
-            causes.set(reason, (causes.get(reason) || 0) + Math.max(0, Number(item.pendentes) || 0));
-        });
-        const causeDetails = Array.from(causes.entries()).map(function (entry) {
-            return '<li><strong>' + h(entry[1]) + '</strong> aula(s): ' + h(entry[0]) + '</li>';
-        }).join('');
-        const locations = pending.slice(0, 5).map(function (item) {
-            return '<li><strong>' + h(item.turma_nome || 'Turma') + '</strong> · ' +
-                h(item.disciplina_nome || 'Disciplina') + ': faltaram ' + h(item.pendentes || 0) + '</li>';
-        }).join('');
-        const extra = pending.length > 5
-            ? '<li class="text-muted">e mais ' + (pending.length - 5) + ' combinação(ões) de turma e disciplina</li>'
-            : '';
         const complete = Number(report.totalPendentes || 0) === 0;
+        const blockers = summarizeGenerationBlockers(report);
         const summary = document.createElement('section');
         summary.id = 'generation-summary';
         summary.className = 'generation-summary' + (complete ? ' is-complete' : ' has-pending');
         summary.setAttribute('role', 'status');
         summary.setAttribute('aria-live', 'polite');
-        summary.innerHTML = '<div class="d-flex align-items-start gap-2"><i class="bi ' +
-            (complete ? 'bi-check-circle-fill' : 'bi-exclamation-circle-fill') +
-            ' generation-summary-icon" aria-hidden="true"></i><div class="flex-grow-1"><div class="d-flex justify-content-between align-items-start gap-2"><strong>' +
+        summary.innerHTML = '<div class="d-flex flex-wrap align-items-center justify-content-between gap-3"><div><strong>' +
             (complete ? 'Geração completa' : 'Geração incompleta') +
-            '</strong><button class="btn-close" type="button" data-action="dismiss-generation-summary" aria-label="Fechar resumo da geração"></button></div><div class="generation-summary-metrics">' +
-            '<span><b>' + h(report.totalPrevistas || 0) + '</b> previstas</span><span><b>' +
-            h(report.totalAtendidas || 0) + '</b> preenchidas</span><span><b>' +
-            h(report.totalPendentes || 0) + '</b> faltantes</span></div>' +
-            (causeDetails ? '<div class="generation-summary-label">Por que faltaram aulas</div><ul>' + causeDetails + '</ul>' : '') +
-            (locations ? '<div class="generation-summary-label">Exemplos por turma e disciplina</div><ul>' + locations + extra + '</ul>' :
-                '<div class="generation-summary-label">' +
-                (complete ? 'Todas as aulas previstas foram alocadas.' : 'O QDP não retornou detalhes das aulas pendentes.') +
-                '</div>') +
-            '</div></div>';
+            '</strong><div class="small mt-1">' + h(report.totalAtendidas || 0) + ' de ' +
+            h(report.totalPrevistas || 0) + ' aulas · ' + h(report.totalPendentes || 0) +
+            ' pendente(s)' + (blockers ? '<br>Indisponibilidades: ' + h(blockers) : '') +
+            '</div></div><a class="btn btn-sm btn-outline-primary" href="#/relatorios">Ver relatório</a>' +
+            '<button class="btn-close" type="button" data-action="dismiss-generation-summary" aria-label="Fechar resumo da geração"></button></div>';
         document.body.appendChild(summary);
         if (complete) {
             generationSummaryTimer = window.setTimeout(function () {
@@ -4645,8 +5616,7 @@
         overlay.setAttribute('role', 'status');
         overlay.setAttribute('aria-live', 'polite');
         overlay.setAttribute('aria-label', 'Gerando grade escolar');
-        overlay.innerHTML = '<div class="qdp-processing-card"><div class="qdp-loader" aria-hidden="true">' +
-            '<span class="qdp-loader-orbit"></span><i class="bi bi-calendar2-week-fill"></i></div>' +
+        overlay.innerHTML = '<div class="qdp-processing-card"><img class="qdp-loader-gif" src="assets/img/carregando.gif" alt="" aria-hidden="true">' +
             '<h2>Gerando grade com o QDP</h2><p>Estamos organizando as aulas e conferindo as disponibilidades.</p>' +
             '<strong class="qdp-processing-elapsed">Tempo decorrido: 0 s</strong>' +
             '<small>Esse processo pode levar alguns instantes para muitas turmas ou aulas. Aguarde.</small></div>';
@@ -4768,6 +5738,14 @@
             demand.aulas_previstas = Number(demand.aulas_previstas) - count;
         });
         manualInjections.forEach(function (assignment) {
+            const disciplineLinks = config.vinculos[String(assignment.disciplina_id)] || [];
+            const sharedLink = disciplineLinks.find(function (link) {
+                return String(link.id) === String(assignment.professor_id) && link.co_professor_id;
+            });
+            if (sharedLink) {
+                assignment.co_professor_id = Number(sharedLink.co_professor_id);
+                assignment.co_professor_nome = sharedLink.co_professor_nome;
+            }
             config.protecoes.push({
                 turma_id: Number(assignment.turma_id),
                 dia_semana: assignment.dia_semana,
@@ -4781,6 +5759,15 @@
                 horario_id: Number(assignment.horario_id),
                 tipo: 'indisponivel'
             });
+            if (assignment.co_professor_id) {
+                const coAvailability = config.disponibilidades[String(assignment.co_professor_id)] ||
+                    (config.disponibilidades[String(assignment.co_professor_id)] = { dias_semana: [], restricoes: [] });
+                coAvailability.restricoes.push({
+                    dia_semana: assignment.dia_semana,
+                    horario_id: Number(assignment.horario_id),
+                    tipo: 'indisponivel'
+                });
+            }
         });
         const demandCount = Object.values(config.demandaPorTurma).reduce(function (sum, rows) {
             return sum + rows.reduce(function (part, row) { return part + row.aulas_previstas; }, 0);
@@ -4809,18 +5796,19 @@
                 return Object.assign({}, assignment, { id: nextId(manualInjections) + index });
             });
             state.assignments = manualInjections.concat(generatedAssignments);
-            const injectionTeacherIds = new Set(manualInjections.map(function (assignment) {
-                return String(assignment.professor_id);
-            }));
+            const injectionTeacherIds = new Set(manualInjections.reduce(function (ids, assignment) {
+                return ids.concat(assignmentTeacherIds(assignment));
+            }, []));
             injectionTeacherIds.forEach(function (teacherId) {
                 const teacher = findById(KEYS.professores, teacherId);
                 if (!teacher) return;
                 const teacherAssignments = state.assignments.filter(function (assignment) {
-                    return String(assignment.professor_id) === teacherId;
+                    return assignmentTeacherIds(assignment).includes(teacherId);
                 });
                 const weeklyLimit = Number(teacher.carga_horaria_semanal == null ? 40 : teacher.carga_horaria_semanal);
                 const dailyLimit = Number(teacher.limite_aulas_dia == null ? 5 : teacher.limite_aulas_dia);
-                if (teacherAssignments.length > weeklyLimit) {
+                const weeklyLoad = getTeacherLoadTotals(teacherAssignments).get(teacherId) || 0;
+                if (weeklyLoad > weeklyLimit) {
                     throw new Error('A geração excederia o limite semanal de ' + teacher.nome +
                         ', escolhido em uma injeção manual. Ajuste essa escolha ou a carga do professor e tente novamente.');
                 }
@@ -4841,6 +5829,8 @@
                 totalAtendidas: Number(report.totalAtendidas || 0),
                 totalPendentes: Number(report.totalPendentes || 0),
                 percentual: Number(report.totalPrevistas ? (report.totalAtendidas / report.totalPrevistas * 100).toFixed(2) : 0),
+                tempo: result.tempo,
+                metodo: result.metodo || 'QDP',
                 completo: Boolean(result.completo),
                 turmas: report.turmas || [],
                 professores: report.professores || [],
@@ -4913,6 +5903,7 @@
         const courses = activeRecords(KEYS.cursos, ['ativo', 'ativa']);
         const disciplines = readRecords(KEYS.disciplinas);
         const teachers = activeRecords(KEYS.professores, ['ativo']);
+        const coTeachingPairs = getCoTeachingPairs(assignments);
         if (!['', 'complete', 'pending'].includes(gradeCompletionFilter)) gradeCompletionFilter = '';
         const effectiveCompletionFilter = gradeCompletionFilter;
         if (gradeCourseFilter && !courses.some(function (course) { return String(course.id) === String(gradeCourseFilter); })) gradeCourseFilter = '';
@@ -4931,6 +5922,9 @@
         if (gradeTurmaFilter && !courseTurmas.some(function (turma) { return String(turma.id) === String(gradeTurmaFilter); })) gradeTurmaFilter = '';
         if (gradeDisciplineFilter && !disciplines.some(function (discipline) { return String(discipline.id) === String(gradeDisciplineFilter); })) gradeDisciplineFilter = '';
         if (gradeTeacherFilter && !teachers.some(function (teacher) { return String(teacher.id) === String(gradeTeacherFilter); })) gradeTeacherFilter = '';
+        if (gradeTeacherCompareFilter && !teachers.some(function (teacher) { return String(teacher.id) === String(gradeTeacherCompareFilter); })) gradeTeacherCompareFilter = '';
+        if (gradeTeacherFilter && gradeTeacherFilter === gradeTeacherCompareFilter) gradeTeacherCompareFilter = '';
+        if (gradeCoTeachingFilter && !coTeachingPairs.some(function (pair) { return pair.value === gradeCoTeachingFilter; })) gradeCoTeachingFilter = '';
         const selectedTurma = courseTurmas.find(function (turma) { return String(turma.id) === String(gradeTurmaFilter); }) ||
             courseTurmas.find(function (turma) { return String(turma.id) === String(state.activeTurmaId); }) || courseTurmas[0];
         const protectedScheduleRecords = getGradeProtections(semester).filter(function (protection) {
@@ -4942,16 +5936,28 @@
         const isProtectedScheduleExport = pdfExportType === 'protegidos';
         const pdfRecords = pdfExportType === 'professor'
             ? activeRecords(KEYS.professores, ['ativo'])
-            : activeRecords(KEYS.turmas, ['ativa', 'ativo']).filter(function (turma) {
-                return !isProtectedScheduleExport || protectedClassIds.has(String(turma.id));
-            });
+            : pdfExportType === 'codocencia'
+                ? coTeachingPairs.map(function (pair) {
+                    return { id: pair.value, nome: pair.label };
+                })
+                : activeRecords(KEYS.turmas, ['ativa', 'ativo']).filter(function (turma) {
+                    return !isProtectedScheduleExport || protectedClassIds.has(String(turma.id));
+                });
         if (pdfExportId && pdfExportId !== 'todas' && !pdfRecords.some(function (item) { return String(item.id) === String(pdfExportId); })) pdfExportId = '';
         if (!pdfExportId && pdfRecords.length) pdfExportId = String(pdfRecords[0].id);
+        const pdfExportEntityLabel = pdfExportType === 'professor'
+            ? 'Professor'
+            : pdfExportType === 'codocencia' ? 'Co-docência' : 'Turma';
+        const pdfExportAllLabel = pdfExportType === 'professor'
+            ? 'Todos os professores'
+            : pdfExportType === 'codocencia'
+                ? 'Todas as co-docências'
+                : isProtectedScheduleExport ? 'Todas as turmas com horários protegidos' : 'Todas as turmas';
         const pdfExportControls = !editable
-            ? '<div class="d-flex flex-wrap align-items-end gap-2 no-print"><div><label class="form-label mb-1" for="pdf-export-type">Exportar por</label><select class="form-select form-select-sm" id="pdf-export-type"><option value="turma"' + (pdfExportType === 'turma' ? ' selected' : '') + '>Turma</option><option value="professor"' + (pdfExportType === 'professor' ? ' selected' : '') + '>Professor</option><option value="protegidos"' + (isProtectedScheduleExport ? ' selected' : '') + '>Horários protegidos</option></select></div>' +
-            '<div><label class="form-label mb-1" for="pdf-export-entity">' + (pdfExportType === 'professor' ? 'Professor' : 'Turma') + '</label><select class="form-select form-select-sm" id="pdf-export-entity">' +
+            ? '<div class="d-flex flex-wrap align-items-end gap-2 no-print"><div><label class="form-label mb-1" for="pdf-export-type">Exportar por</label><select class="form-select form-select-sm" id="pdf-export-type"><option value="turma"' + (pdfExportType === 'turma' ? ' selected' : '') + '>Turma</option><option value="professor"' + (pdfExportType === 'professor' ? ' selected' : '') + '>Professor</option><option value="codocencia"' + (pdfExportType === 'codocencia' ? ' selected' : '') + '>Co-docência</option><option value="protegidos"' + (isProtectedScheduleExport ? ' selected' : '') + '>Horários protegidos</option></select></div>' +
+            '<div><label class="form-label mb-1" for="pdf-export-entity">' + pdfExportEntityLabel + '</label><select class="form-select form-select-sm" id="pdf-export-entity">' +
             '<option value="todas"' + (pdfExportId === 'todas' ? ' selected' : '') + '>' +
-                (pdfExportType === 'professor' ? 'Todos os professores' : isProtectedScheduleExport ? 'Todas as turmas com horários protegidos' : 'Todas as turmas') + '</option>' +
+                pdfExportAllLabel + '</option>' +
             (pdfRecords.length ? pdfRecords.map(function (item) {
                 return '<option value="' + h(item.id) + '"' + (String(item.id) === pdfExportId ? ' selected' : '') + '>' + h(item.nome) + '</option>';
             }).join('') : '<option value="">Nenhum registro cadastrado</option>') + '</select></div>' +
@@ -4971,7 +5977,7 @@
             '<p class="form-text no-print mb-0">' +
             (isProtectedScheduleExport
                 ? 'A lista e o PDF incluem somente turmas com peculiaridades protegidas neste semestre.'
-                : 'PDFs individuais ou a grade completa de todas as turmas/todos os professores podem ser enviados como arquivo pelo menu de compartilhamento do dispositivo. O Owltime mantém os dados localmente; publicação por link requer um serviço externo.') +
+                : 'Exporte por turma, professor ou co-docência; PDFs individuais e completos podem ser enviados pelo menu de compartilhamento do dispositivo. O Owltime mantém os dados localmente; publicação por link requer um serviço externo.') +
             '</p>'
             : '';
         const courseFilter = '<div class="grade-filter"><label class="form-label mb-1" for="grade-course-filter">Filtrar curso</label><select class="form-select" id="grade-course-filter">' +
@@ -4989,10 +5995,23 @@
             disciplines.map(function (discipline) {
                 return '<option value="' + h(discipline.id) + '"' + (String(gradeDisciplineFilter) === String(discipline.id) ? ' selected' : '') + '>' + h(disciplineCourseLabel(discipline)) + '</option>';
             }).join('') + '</select></div>';
-        const teacherFilter = '<div class="grade-filter"><label class="form-label mb-1" for="grade-teacher-filter">Filtrar professor</label><select class="form-select" id="grade-teacher-filter">' +
+        const teacherFilter = '<div class="grade-filter"><label class="form-label mb-1" for="grade-teacher-filter">Filtrar por professor</label><select class="form-select" id="grade-teacher-filter">' +
             '<option value="">Todos os professores</option>' +
             teachers.map(function (teacher) {
                 return '<option value="' + h(teacher.id) + '"' + (String(gradeTeacherFilter) === String(teacher.id) ? ' selected' : '') + '>' + h(teacher.nome) + '</option>';
+            }).join('') + '</select></div>';
+        const teacherCompareFilter = '<div class="grade-filter"><label class="form-label mb-1" for="grade-teacher-compare-filter">Filtrar por professor comparação</label><select class="form-select" id="grade-teacher-compare-filter">' +
+            '<option value="">Não comparar</option>' +
+            teachers.filter(function (teacher) {
+                return String(teacher.id) !== String(gradeTeacherFilter);
+            }).map(function (teacher) {
+                return '<option value="' + h(teacher.id) + '"' + (String(gradeTeacherCompareFilter) === String(teacher.id) ? ' selected' : '') + '>' + h(teacher.nome) + '</option>';
+            }).join('') + '</select></div>';
+        const coTeachingFilter = '<div class="grade-filter"><label class="form-label mb-1" for="grade-codocencia-filter">Filtrar por co-docência</label><select class="form-select" id="grade-codocencia-filter">' +
+            '<option value="">Todas as co-docências</option>' +
+            coTeachingPairs.map(function (pair) {
+                return '<option value="' + h(pair.value) + '"' + (pair.value === gradeCoTeachingFilter ? ' selected' : '') + '>' +
+                    h(pair.label) + '</option>';
             }).join('') + '</select></div>';
         const protectionFilter = '<div class="grade-filter"><label class="form-label mb-1" for="grade-protection-filter">Filtrar marcação</label><select class="form-select" id="grade-protection-filter">' +
             '<option value=""' + (!gradeProtectionFilter ? ' selected' : '') + '>Todas as marcações</option>' +
@@ -5005,9 +6024,23 @@
             '<option value="complete"' + (effectiveCompletionFilter === 'complete' ? ' selected' : '') + '>Grades completas</option>' +
             '<option value="pending"' + (effectiveCompletionFilter === 'pending' ? ' selected' : '') + '>Com pendências</option>' +
             '</select></div>';
+        const gradeTeacherIds = Array.from(new Set([gradeTeacherFilter, gradeTeacherCompareFilter]
+            .filter(Boolean).map(String)));
+        const selectedCoTeachingPair = coTeachingPairs.find(function (pair) {
+            return pair.value === gradeCoTeachingFilter;
+        }) || null;
+        const gradeAvailabilityTeacherIds = Array.from(new Set(gradeTeacherIds.concat(
+            selectedCoTeachingPair ? selectedCoTeachingPair.teacherIds : []
+        )));
+        const hasTeacherFilter = gradeTeacherIds.length > 0;
+        const hasCoTeachingFilter = Boolean(selectedCoTeachingPair);
+        const hasTeacherViewFilter = hasTeacherFilter || hasCoTeachingFilter;
+        const gradeTeacherFilterLabel = gradeTeacherIds.map(function (teacherId) {
+            return nameById(KEYS.professores, teacherId, 'Professor');
+        }).concat(selectedCoTeachingPair ? ['Co-docência: ' + selectedCoTeachingPair.label] : []).join(' / ');
         const hasGradeFilters = Boolean(
-            gradeCourseFilter || gradeTurmaFilter || gradeDisciplineFilter || gradeTeacherFilter ||
-            gradeProtectionFilter || effectiveCompletionFilter
+            gradeCourseFilter || gradeTurmaFilter || gradeDisciplineFilter || hasTeacherViewFilter ||
+            gradeCoTeachingFilter || gradeProtectionFilter || effectiveCompletionFilter
         );
         const hasLaboratoryPanelFilters = editable && (
             Object.keys(laboratoryPendingFilters).some(function (tab) {
@@ -5051,7 +6084,10 @@
                 (!gradeTurmaFilter || String(assignment.turma_id) === String(gradeTurmaFilter)) &&
                 (!effectiveCompletionFilter || completionClassIds.has(String(assignment.turma_id))) &&
                 (!gradeDisciplineFilter || String(assignment.disciplina_id) === String(gradeDisciplineFilter)) &&
-                (!gradeTeacherFilter || String(assignment.professor_id) === String(gradeTeacherFilter));
+                (!hasTeacherFilter || gradeTeacherIds.some(function (teacherId) {
+                    return assignmentTeacherIds(assignment).includes(teacherId);
+                })) &&
+                (!hasCoTeachingFilter || assignmentCoTeachingKey(assignment) === gradeCoTeachingFilter);
         });
         const visibleTurmas = turmas.filter(function (turma) {
             return (!gradeCourseFilter || courseClassIds.has(String(turma.id))) &&
@@ -5061,7 +6097,7 @@
             (!gradeDisciplineFilter || filteredAssignments.some(function (assignment) {
                 return String(assignment.turma_id) === String(turma.id);
             })) &&
-                (!gradeTeacherFilter || filteredAssignments.some(function (assignment) {
+                (!hasTeacherViewFilter || filteredAssignments.some(function (assignment) {
                     return String(assignment.turma_id) === String(turma.id);
                 }));
         });
@@ -5078,49 +6114,76 @@
             : canInjectManual
                 ? 'Clique com o botão esquerdo em um horário vazio para injetar aula; use o botão direito para evento ou peculiaridade.'
                 : 'Use o botão direito em um horário para abrir o formulário de evento/peculiaridade.';
-        function collapsibleSchedule(title, description, content) {
+        function collapsibleSchedule(title, description, content, extraActions) {
             return '<section class="card mb-3"><div class="card-header d-flex justify-content-between align-items-center gap-2 flex-wrap"><div><strong>' +
                 h(title) + '</strong><span class="text-muted small ms-2">' + description + '</span></div>' +
+                '<div class="grade-schedule-header-actions">' + (extraActions || '') +
                 '<button class="btn btn-sm btn-outline-secondary no-print" type="button" data-action="toggle-grade-schedule" aria-controls="grade-schedule-content" aria-expanded="' +
                 String(!gradeScheduleCollapsed) + '"><i class="bi ' + (gradeScheduleCollapsed ? 'bi-chevron-down' : 'bi-chevron-up') +
                 ' me-1" aria-hidden="true"></i>' + (gradeScheduleCollapsed ? 'Expandir grade' : 'Recolher grade') +
-                '</button></div><div id="grade-schedule-content" class="card-body p-2 data-section-content"' + (gradeScheduleCollapsed ? ' hidden' : '') + '>' +
+                '</button></div></div><div id="grade-schedule-content" class="card-body p-2 data-section-content"' + (gradeScheduleCollapsed ? ' hidden' : '') + '>' +
                 content + '</div></section>';
         }
         const scheduleAssignments = showProtectionMarksOnly ? [] : filteredAssignments;
+        const showAllClassOverview = !editable && !selectedCourse && !gradeCourseFilter &&
+            !gradeDisciplineFilter && !gradeProtectionFilter && !hasTeacherViewFilter && !selectedFilterTurma;
+        const visibleClassIds = new Set(visibleTurmas.map(function (turma) { return String(turma.id); }));
+        const coTeachingSummary = showAllClassOverview
+            ? renderCoTeachingSummary(scheduleAssignments.filter(function (assignment) {
+                return visibleClassIds.has(String(assignment.turma_id));
+            }))
+            : '';
+        const gradeFeatureCard = showAllClassOverview
+            ? '<section class="card grade-feature-card mb-3" aria-label="Recursos da Grade oficial"><div class="card-header">' +
+                '<div><strong><i class="bi bi-stars me-2" aria-hidden="true"></i>Recursos da Grade oficial</strong>' +
+                '<span>Co-docência, apresentação e consulta do dia</span></div><span class="badge">Versão ' + h(APP_VERSION) + '</span></div>' +
+                '<div class="card-body">' + coTeachingSummary + '<div class="grade-feature-actions">' +
+                (visibleTurmas.length > 1
+                    ? '<button class="btn btn-primary" type="button" data-action="open-grade-class-focus"><i class="bi bi-arrows-fullscreen me-1" aria-hidden="true"></i>Modo de apresentação</button>'
+                    : '') +
+                '<button class="btn btn-outline-primary" type="button" data-action="open-school-day-summary" aria-label="Abrir resumo diário da escola">' +
+                '<i class="bi bi-people-fill me-1" aria-hidden="true"></i>Time · resumo do dia</button></div></div></section>'
+            : '';
+        const gradeScheduleTitle = (selectedCourse
+            ? 'Grade do curso ' + (selectedCourse.nome || '')
+            : 'Grade de todas as turmas') +
+            (hasTeacherViewFilter ? ' · ' + gradeTeacherFilterLabel : '');
         const scheduleView = showProtectionMarksOnly
                 ? !selectedFilterTurma
                     ? collapsibleSchedule('Horários marcados: ' + protectionFilterLabel, scheduleDescription,
                         !visibleTurmas.length
                             ? '<div class="empty-state"><i class="bi bi-funnel"></i>Nenhuma turma corresponde aos filtros selecionados.</div>'
-                            : renderClassSchedules(visibleTurmas, slots, scheduleAssignments, editable, gradeTeacherFilter, matchingProtections, false, false, protections, assignments, true))
+                            : renderClassSchedules(visibleTurmas, slots, scheduleAssignments, editable, gradeAvailabilityTeacherIds, matchingProtections, false, false, protections, assignments, true))
                     : collapsibleSchedule('Horários marcados: ' + protectionFilterLabel + ' · ' + (selectedFilterTurma.nome || ''),
                         scheduleDescription,
                         !visibleTurmas.length
                             ? '<div class="empty-state"><i class="bi bi-funnel"></i>Nenhuma turma corresponde aos filtros selecionados.</div>'
-                            : renderClassSchedules(visibleTurmas, slots, scheduleAssignments, editable, gradeTeacherFilter, matchingProtections, false, false, protections, assignments, true))
+                            : renderClassSchedules(visibleTurmas, slots, scheduleAssignments, editable, gradeAvailabilityTeacherIds, matchingProtections, false, false, protections, assignments, true))
                 : gradeDisciplineFilter && !editable
             ? collapsibleSchedule('Disciplina por professor',
                 h(nameById(KEYS.disciplinas, gradeDisciplineFilter, 'Disciplina')) +
                 (selectedCourse ? ' · ' + h(selectedCourse.nome) : '') +
                 (selectedFilterTurma ? ' · ' + h(selectedFilterTurma.nome) : ' · todas as turmas') +
-                (gradeTeacherFilter ? ' · ' + h(nameById(KEYS.professores, gradeTeacherFilter, 'Professor')) : '') +
+                (hasTeacherViewFilter ? ' · ' + h(gradeTeacherFilterLabel) : '') +
                 (editable ? ' · clique em uma aula para editar' : ''),
                     renderDisciplineTeacherSchedules(slots, scheduleAssignments, gradeDisciplineFilter, gradeTurmaFilter, teachers, editable, matchingProtections))
             : !selectedFilterTurma
-                ? collapsibleSchedule(selectedCourse ? 'Grade do curso ' + (selectedCourse.nome || '') : 'Grade de todas as turmas', scheduleDescription,
-                    (gradeCourseFilter || gradeDisciplineFilter || gradeProtectionFilter || gradeTeacherFilter || effectiveCompletionFilter) && !visibleTurmas.length
+                ? collapsibleSchedule(gradeScheduleTitle, scheduleDescription,
+                   ((gradeCourseFilter || gradeDisciplineFilter || gradeProtectionFilter || hasTeacherViewFilter || effectiveCompletionFilter) && !visibleTurmas.length
                         ? '<div class="empty-state"><i class="bi bi-funnel"></i>Nenhuma aula corresponde aos filtros selecionados.</div>'
-                            : renderClassSchedules(visibleTurmas, slots, scheduleAssignments, editable, gradeTeacherFilter, matchingProtections, !editable, canInjectManual, protections, assignments))
-                : collapsibleSchedule('Grade da turma ' + (selectedFilterTurma.nome || ''),
+                           : renderClassSchedules(visibleTurmas, slots, scheduleAssignments, editable, gradeAvailabilityTeacherIds, matchingProtections, !editable, canInjectManual, protections, assignments)))
+                : collapsibleSchedule('Grade da turma ' + (selectedFilterTurma.nome || '') +
+                    (hasTeacherViewFilter ? ' · ' + gradeTeacherFilterLabel : ''),
                     scheduleDescription,
-                    (gradeCourseFilter || gradeDisciplineFilter || gradeProtectionFilter || gradeTeacherFilter || effectiveCompletionFilter) && !visibleTurmas.length
+                    (gradeCourseFilter || gradeDisciplineFilter || gradeProtectionFilter || hasTeacherViewFilter || effectiveCompletionFilter) && !visibleTurmas.length
                         ? '<div class="empty-state"><i class="bi bi-funnel"></i>Nenhuma aula corresponde aos filtros selecionados.</div>'
-                        : renderClassSchedules(visibleTurmas, slots, scheduleAssignments, editable, gradeTeacherFilter, matchingProtections, !editable, canInjectManual, protections, assignments));
+                        : renderClassSchedules(visibleTurmas, slots, scheduleAssignments, editable, gradeAvailabilityTeacherIds, matchingProtections, !editable, canInjectManual, protections, assignments));
+        const gradeAvailabilitySummary = !editable && hasTeacherViewFilter
+            ? renderTeacherAvailabilitySummary(gradeAvailabilityTeacherIds, slots)
+            : '';
         const gradeEditing = state.assignments.find(function (item) { return String(item.id) === String(gradeEditingId); }) || null;
         const manual = editable ? renderManualAssignment(selectedTurma, slots, gradeEditing, gradeFocusDay, gradeFocusSlotId) : '';
         const workload = editable ? '' : renderTeacherWorkload(readRecords(KEYS.professores), assignments);
-        const declarationControls = editable ? '' : renderDeclarationControls(semester, assignments);
         const substitutionPanel = editable ? '' : renderTeacherSubstitutionPanel(semester, baseAssignments, turmas);
         const sortDefinitions = readRecords(KEYS.sorts);
         const appliedSorts = getGradeProtections(semester).some(function (protection) {
@@ -5163,36 +6226,37 @@
         const semesterControls = '<div class="small text-muted">' +
             (editable ? 'Rascunho isolado do semestre ' : 'Semestre ativo ') +
             '<strong>' + h(semester) + '</strong></div>';
+        const declarationInstitution = String(localStorage.getItem(DECLARATION_INSTITUTION_KEY) || '').trim();
+        const declarationButton = editable ? '' :
+            '<button class="btn btn-outline-danger" type="button" data-action="generate-teacher-declaration" title="' +
+            (declarationInstitution ? 'Gerar declaração de carga horária docente' : 'Informe o nome da instituição em Configurações') +
+            '"' + (assignments.length && declarationInstitution ? '' : ' disabled') +
+            '><i class="bi bi-file-earmark-pdf me-1"></i>Declaração docente</button>';
         const primaryGradeActions = '<div class="grade-primary-actions">' + generationButton + navigation +
             (editable
                 ? '<button class="btn btn-danger" type="button" data-action="cancel-laboratory"><i class="bi bi-x-circle me-1"></i>Cancelar e descartar</button>' +
                 '<button class="btn btn-success" type="button" data-action="apply-laboratory"><i class="bi bi-check2-circle me-1"></i>Aplicar à Grade oficial</button>'
-                : '<button class="btn btn-outline-danger" type="button" data-action="clear-grade">Limpar grade</button>') + '</div>';
+                : '<button class="btn btn-outline-danger" type="button" data-action="clear-grade">Limpar grade</button>' + declarationButton) + '</div>';
         return pageHeader(title, 'bi-calendar3', description) + laboratoryGuide +
             '<div class="card mb-3 grade-controls"><div class="card-body grade-controls-body">' +
-            primaryGradeActions +
-            '<div class="grade-secondary-controls d-flex flex-wrap justify-content-between align-items-end gap-3">' +
-            semesterControls + pdfExportControls + '</div></div></div>' +
+            '<section class="grade-action-section"><h2 class="grade-control-heading">Ações da grade</h2>' + primaryGradeActions + '</section>' +
+            (editable
+                ? '<div class="grade-secondary-controls">' + semesterControls + '</div>'
+                : '<section class="grade-export-section"><h2 class="grade-control-heading">Exportações</h2>' +
+                '<div class="grade-secondary-controls d-flex flex-wrap justify-content-between align-items-end gap-3">' +
+                semesterControls + pdfExportControls + '</div></section>') + '</div></div>' +
             (editable ? renderLaboratorySpecialSchedule(state, turmas) : '') +
-            '<div class="card mb-3"><div class="card-body grade-filter-grid">' + courseFilter + turmaFilter + disciplineFilter + teacherFilter + protectionFilter + completionFilter + legend + '</div></div>' +
-            gradeFilterResetFab + scheduleView + (!editable ? renderPreGenerationInjectionDialog() + renderSlotProtectionDialog() +
+            (!editable ? renderGradeGenerationSummary(state.lastGenerationReport) : '') +
+            gradeFeatureCard + gradeAvailabilitySummary + gradeFilterResetFab +
+            '<div class="card mb-3"><div class="card-body grade-filter-grid">' + courseFilter + turmaFilter + disciplineFilter + teacherFilter + teacherCompareFilter + coTeachingFilter +
+            protectionFilter + completionFilter + legend + '</div></div>' +
+            scheduleView + (!editable ? renderPreGenerationInjectionDialog() + renderSlotProtectionDialog() +
                 renderSortApplyDialog(sortDefinitions, semester, hasNonInjectionAssignments(assignments)) : '') +
             (editable ? renderLaboratoryPendingPanel(laboratorySession) : '') +
-            declarationControls + substitutionPanel + workload + manual +
+            substitutionPanel + workload + manual +
             '<p class="small text-muted mt-3"><i class="bi bi-info-circle me-1"></i>' + (editable
                 ? 'As mudanças ficam apenas neste rascunho local. A Grade oficial e os relatórios só mudam ao aplicar; cancelar descarta o teste.'
                 : 'Use o Laboratório para testar mudanças antes de aplicá-las à Grade oficial.') + '</p>';
-    }
-
-    function renderDeclarationControls(semester, assignments) {
-        const institutionName = localStorage.getItem(DECLARATION_INSTITUTION_KEY) || '';
-        return '<section class="card mb-3 no-print"><div class="card-header"><strong>Declaração de carga horária docente</strong></div><div class="card-body">' +
-            '<div class="row g-3 align-items-end"><div class="col-md-8"><label class="form-label" for="declaration-institution">Nome da instituição</label>' +
-            '<input class="form-control" id="declaration-institution" type="text" maxlength="160" value="' + h(institutionName) + '" placeholder="Informe o nome da instituição" required></div>' +
-            '<div class="col-md-4"><button class="btn btn-primary w-100" type="button" data-action="generate-teacher-declaration"' +
-            (assignments.length ? '' : ' disabled') + '><i class="bi bi-file-earmark-pdf me-1"></i>Gerar Declaração</button></div></div>' +
-            '<p class="form-text mb-0 mt-2">O PDF considera a grade completa, independente dos filtros de visualização, compara as aulas semanais com a carga declarada de cada professor e aplica as substituições vigentes em ' +
-            h(semester) + ' na data de emissão.</p></div></section>';
     }
 
     function renderTeacherSubstitutionPanel(semester, assignments, turmas) {
@@ -5264,7 +6328,9 @@
                 (blockedRows ? '<tr class="substitution-impact-row"><td colspan="7"><div class="alert alert-warning py-2 mb-2"><strong>Impactos bloqueados:</strong><ul class="mb-0 mt-1">' +
                     blockedRows + '</ul></div></td></tr>' : '');
         }).join('');
-        return '<section class="card mb-3 no-print teacher-substitution-panel"><div class="card-header d-flex align-items-center gap-2"><strong>Vigências e substituições</strong></div><div class="card-body">' +
+        return '<details class="card mb-3 no-print teacher-substitution-panel"' + (editingSubstitution ? ' open' : '') + '>' +
+            '<summary class="teacher-substitution-summary"><strong>Vigências e substituições</strong><span class="badge text-bg-secondary">' +
+            substitutions.length + '</span><i class="bi bi-chevron-down" aria-hidden="true"></i></summary><div class="card-body">' +
             '<p class="small text-muted">Substitua aulas em turmas escolhidas ou registre a saída de um professor do campus. Nesse modo, todas as aulas dele são avaliadas, as compatíveis passam ao substituto e o cadastro do docente é desativado para futuras grades; os impactos ficam listados.</p>' +
             '<form id="teacher-substitution-form" class="row g-3 align-items-end" data-edit-id="' + h(editingSubstitution ? editingSubstitution.id : '') + '">' +
             '<div class="col-md-4"><label class="form-label" for="substitution-scope">Tipo de movimentação</label><select class="form-select" id="substitution-scope" name="abrangencia">' +
@@ -5297,7 +6363,7 @@
             renderDataSectionToggle('teacher-substitutions', 'Mostrar substituições', 'Recolher substituições') + '</div>' +
             renderDataSectionContent('teacher-substitutions', '<div class="table-responsive"><table class="table table-sm table-hover align-middle mb-0"><thead><tr><th></th><th>Turma</th><th>Disciplina</th><th>Substituição</th><th>Vigência</th><th>Aulas afetadas</th><th></th></tr></thead><tbody>' +
                 (rows || '<tr><td colspan="7" class="text-center text-muted py-3">Nenhuma substituição registrada para ' + h(semester) + '.</td></tr>') +
-                '</tbody></table></div>') + '</div></section>';
+                '</tbody></table></div>') + '</div></details>';
     }
 
     function renderSubstitutionSelectOptions(records, placeholder, selectedId) {
@@ -5786,9 +6852,12 @@
         notify(selected.length + (selected.length === 1 ? ' substituição removida.' : ' substituições removidas.'), 'success');
     }
 
-    function getTeacherAvailability(professorId, day, slotId) {
-        const records = readRecords(KEYS.disponibilidade).filter(function (row) {
-            return String(row.professor_id) === String(professorId) && semesterMatches(row) && row.dia_semana === day;
+    function getTeacherAvailability(professorId, day, slotId, semesterRecords) {
+        const availabilityRecords = Array.isArray(semesterRecords)
+            ? semesterRecords
+            : readRecords(KEYS.disponibilidade).filter(semesterMatches);
+        const records = availabilityRecords.filter(function (row) {
+            return String(row.professor_id) === String(professorId) && row.dia_semana === day;
         });
         if (records.some(function (row) { return String(row.tipo || '').toLowerCase() === 'prd'; })) {
             return { available: false, isPrd: true, label: 'PRD neste dia · sem aulas' };
@@ -5797,8 +6866,8 @@
         const dayWide = records.filter(function (row) { return !row.horario_id; });
         const value = exact.length ? exact[exact.length - 1].disponivel : dayWide.length ? dayWide[dayWide.length - 1].disponivel : null;
         if (value == null) {
-            const anyTeacherRecords = readRecords(KEYS.disponibilidade).some(function (row) {
-                return String(row.professor_id) === String(professorId) && semesterMatches(row);
+            const anyTeacherRecords = availabilityRecords.some(function (row) {
+                return String(row.professor_id) === String(professorId);
             });
             return {
                 available: null,
@@ -5808,6 +6877,51 @@
         return value === true || Number(value) === 1 || String(value).trim().toLowerCase() === 'sim'
             ? { available: true, label: 'Disponível neste período' }
             : { available: false, label: 'Indisponível neste período' };
+    }
+
+    function getTeacherUnavailablePeriods(professorId, slots) {
+        const periodsByKey = new Map();
+        const semesterRecords = readRecords(KEYS.disponibilidade).filter(semesterMatches);
+        (slots || []).forEach(function (slot) {
+            const availability = getTeacherAvailability(professorId, slot.dia_semana, slot.id, semesterRecords);
+            if (availability.available !== false) return;
+            const period = {
+                dia_semana: slot.dia_semana,
+                horario_id: slot.id,
+                hora_inicio: slot.hora_inicio || '',
+                hora_fim: slot.hora_fim || '',
+                isPrd: availability.isPrd === true
+            };
+            const key = [period.dia_semana, period.hora_inicio, period.hora_fim, period.isPrd].join('|');
+            if (!periodsByKey.has(key)) periodsByKey.set(key, period);
+        });
+        return Array.from(periodsByKey.values()).sort(function (first, second) {
+            const dayOrder = DAYS.indexOf(first.dia_semana) - DAYS.indexOf(second.dia_semana);
+            return dayOrder || first.hora_inicio.localeCompare(second.hora_inicio);
+        });
+    }
+
+    function renderTeacherAvailabilitySummary(teacherIds, slots) {
+        const entries = (teacherIds || []).filter(Boolean).map(function (teacherId) {
+            const periods = getTeacherUnavailablePeriods(teacherId, slots);
+            const periodsByDay = new Map();
+            periods.forEach(function (period) {
+                const day = periodsByDay.get(period.dia_semana) || { prd: false, times: [] };
+                if (period.isPrd) day.prd = true;
+                else day.times.push(period.hora_inicio + (period.hora_fim ? '–' + period.hora_fim : ''));
+                periodsByDay.set(period.dia_semana, day);
+            });
+            const days = Array.from(periodsByDay.entries()).map(function (entry) {
+                return '<li><strong>' + h(entry[0]) + ':</strong> ' +
+                    (entry[1].prd ? 'PRD · sem aulas' : h(entry[1].times.join(', '))) + '</li>';
+            }).join('');
+            return '<li class="teacher-availability-item"><strong>' +
+                h(nameById(KEYS.professores, teacherId, 'Professor')) + '</strong>' +
+                (days ? '<ul>' + days + '</ul>' : '<span>Nenhuma indisponibilidade cadastrada.</span>') + '</li>';
+        }).join('');
+        return '<section class="teacher-availability-summary" aria-label="Indisponibilidades dos professores filtrados">' +
+            '<h3><i class="bi bi-calendar-x me-1" aria-hidden="true"></i>Indisponibilidades dos professores filtrados</h3>' +
+            '<ul class="teacher-availability-list">' + entries + '</ul></section>';
     }
 
     function renderAssignmentGuidance(form) {
@@ -5835,12 +6949,31 @@
         const slot = findGradeScheduleSlot(state, slotId);
         let teacherSummary = '<div class="text-muted">Selecione um professor e período para consultar a disponibilidade e carga.</div>';
         if (teacher && slot) {
-            const teacherAssignments = assignments.filter(function (item) { return String(item.professor_id) === String(professorId); });
-            const weeklyLimit = Number(teacher.carga_horaria_semanal == null ? 40 : teacher.carga_horaria_semanal);
-            const dailyLimit = Number(teacher.limite_aulas_dia == null ? 5 : teacher.limite_aulas_dia);
-            const weeklyLoad = teacherAssignments.length;
-            const dailyLoad = teacherAssignments.filter(function (item) { return item.dia_semana === day; }).length;
-            const availability = getTeacherAvailability(professorId, day, slotId);
+            const disciplineId = form.elements.namedItem('disciplina_id').value;
+            const coTeacher = getLinkedCoTeacher(disciplineId, professorId, classId);
+            const participants = [teacher, coTeacher].filter(Boolean);
+            const participantIds = participants.map(function (item) { return String(item.id); });
+            const teacherAssignments = assignments.filter(function (item) {
+                return assignmentTeacherIds(item).some(function (id) { return participantIds.includes(id); });
+            });
+            const loadTotals = getTeacherLoadTotals(teacherAssignments);
+            const participantLoads = participants.map(function (participant) {
+                const participantId = String(participant.id);
+                const weeklyLimit = Number(participant.carga_horaria_semanal == null ? 40 : participant.carga_horaria_semanal);
+                const dailyLimit = Number(participant.limite_aulas_dia == null ? 5 : participant.limite_aulas_dia);
+                const dailyLoad = teacherAssignments.filter(function (item) {
+                    return item.dia_semana === day && assignmentTeacherIds(item).includes(participantId);
+                }).length;
+                return {
+                    id: participantId,
+                    name: participant.nome,
+                    weeklyLoad: loadTotals.get(participantId) || 0,
+                    weeklyLimit: weeklyLimit,
+                    dailyLoad: dailyLoad,
+                    dailyLimit: dailyLimit,
+                    availability: getTeacherAvailability(participantId, day, slotId)
+                };
+            });
             const conflict = teacherAssignments.some(function (item) {
                 if (String(item.dia_semana) !== String(day)) return false;
                 const otherSlot = findGradeScheduleSlot(state, item.horario_id);
@@ -5848,10 +6981,17 @@
                     otherSlot ? otherSlot.hora_inicio : item.hora_inicio,
                     otherSlot ? otherSlot.hora_fim : item.hora_fim);
             });
-            teacherSummary = '<div class="assignment-teacher-status' + (availability.available === false || conflict ? ' is-warning' : availability.available === true ? ' is-available' : '') + '">' +
-                '<strong>' + h(availability.label) + '</strong>' + (conflict ? '<span>Já existe outra aula deste professor neste horário.</span>' : '') +
-                '<span>Carga semanal: ' + weeklyLoad + ' / ' + weeklyLimit + ' aulas</span>' +
-                '<span>Carga em ' + h(day) + ': ' + dailyLoad + ' / ' + dailyLimit + ' aulas</span></div>';
+            const unavailable = participantLoads.some(function (item) {
+                return item.availability.available === false || item.availability.isPrd;
+            });
+            teacherSummary = '<div class="assignment-teacher-status' + (unavailable || conflict ? ' is-warning' :
+                participantLoads.every(function (item) { return item.availability.available === true; }) ? ' is-available' : '') + '">' +
+                '<strong>' + h(participantLoads.map(function (item) { return item.availability.label; }).join(' · ')) +
+                '</strong>' + (conflict ? '<span>Um dos professores já tem outra aula neste horário.</span>' : '') +
+                participantLoads.map(function (item) {
+                    return '<span>Carga de ' + h(item.name) + ': ' + item.weeklyLoad + ' / ' + item.weeklyLimit +
+                        ' na semana · ' + item.dailyLoad + ' / ' + item.dailyLimit + ' no dia</span>';
+                }).join('') + '</div>';
         }
         const demandHost = document.getElementById('assignment-demand-guidance');
         const teacherHost = document.getElementById('assignment-teacher-guidance');
@@ -5893,7 +7033,8 @@
                 linkedTeacher = {
                     teacher: teacher,
                     groupIds: new Set(),
-                    unrestricted: false
+                    unrestricted: false,
+                    coProfessorId: link.co_professor_id ? String(link.co_professor_id) : ''
                 };
                 linkedByTeacher.set(teacherId, linkedTeacher);
             }
@@ -5918,25 +7059,31 @@
         return eligible.map(function (item) {
             const teacher = item.teacher;
             const teacherId = String(teacher.id);
+            const coTeacher = item.coProfessorId
+                ? activeTeachers.find(function (entry) { return String(entry.id) === item.coProfessorId; })
+                : null;
+            const coTeacherId = coTeacher ? String(coTeacher.id) : '';
+            const participants = [teacherId, coTeacherId].filter(Boolean);
             const teacherAssignments = assignments.filter(function (assignment) {
-                return String(assignment.professor_id) === teacherId;
+                return assignmentTeacherIds(assignment).some(function (id) { return participants.includes(id); });
             });
             const reasons = [];
             if (teacherAssignments.some(function (assignment) {
                 return String(assignment.dia_semana) === String(day) && String(assignment.horario_id) === String(slotId);
-            })) reasons.push('já tem aula neste horário');
-            const availability = config.disponibilidades[teacherId];
-            if (availability && availability.dias_semana.length && !availability.dias_semana.includes(day)) {
-                reasons.push('não atende neste dia');
-            }
-            if (availability && availability.restricoes.some(function (restriction) {
-                return restriction.dia_semana === day && Number(restriction.horario_id) === Number(slotId);
-            })) reasons.push('indisponível neste horário ou em PRD');
-            const directAvailability = getTeacherAvailability(teacherId, day, slotId);
-            if (directAvailability.isPrd) reasons.push('em PRD neste dia');
-            else if (directAvailability.available === false && !reasons.includes('indisponível neste horário ou em PRD')) {
-                reasons.push('indisponível neste horário');
-            }
+            })) reasons.push('um dos professores já tem aula neste horário');
+            if (item.coProfessorId && !coTeacher) reasons.push('segundo professor inativo ou removido');
+            participants.forEach(function (participantId) {
+                const availability = config.disponibilidades[participantId];
+                if (availability && availability.dias_semana.length && !availability.dias_semana.includes(day)) {
+                    reasons.push('um dos professores não atende neste dia');
+                }
+                if (availability && availability.restricoes.some(function (restriction) {
+                    return restriction.dia_semana === day && Number(restriction.horario_id) === Number(slotId);
+                })) reasons.push('um dos professores está indisponível neste horário ou em PRD');
+                const directAvailability = getTeacherAvailability(participantId, day, slotId);
+                if (directAvailability.isPrd) reasons.push('um dos professores está em PRD neste dia');
+                else if (directAvailability.available === false) reasons.push('um dos professores está indisponível neste horário');
+            });
             if (Array.isArray(restrictions.apenas_dias) && !restrictions.apenas_dias.includes(day)) {
                 reasons.push('disciplina permitida somente em dias específicos');
             }
@@ -5947,21 +7094,54 @@
                 !restrictions.apenas_aulas.map(Number).includes(Number(slot.ordem_aula || 0))) {
                 reasons.push('disciplina permitida somente em períodos específicos');
             }
-            const weeklyLimit = Number(teacher.carga_horaria_semanal == null ? 40 : teacher.carga_horaria_semanal);
-            const dailyLimit = Number(teacher.limite_aulas_dia == null ? 5 : teacher.limite_aulas_dia);
-            const weeklyLoad = teacherAssignments.length;
-            const dailyLoad = teacherAssignments.filter(function (assignment) {
-                return String(assignment.dia_semana) === String(day);
-            }).length;
-            if (weeklyLoad >= weeklyLimit) reasons.push('limite semanal atingido');
-            if (dailyLoad >= dailyLimit) reasons.push('limite diário atingido');
+            const candidateAssignment = {
+                turma_id: Number(classId),
+                disciplina_id: Number(disciplineId),
+                professor_id: Number(teacherId),
+                co_professor_id: coTeacherId ? Number(coTeacherId) : null
+            };
+            const currentLoads = getTeacherLoadTotals(assignments);
+            let primaryMetrics = {
+                weeklyLoad: 0,
+                weeklyLimit: Number(teacher.carga_horaria_semanal || 40),
+                dailyLoad: 0,
+                dailyLimit: Number(teacher.limite_aulas_dia || 5)
+            };
+            participants.forEach(function (participantId) {
+                const participant = activeTeachers.find(function (entry) { return String(entry.id) === participantId; });
+                const weeklyLimit = Number(participant && participant.carga_horaria_semanal != null
+                    ? participant.carga_horaria_semanal
+                    : 40);
+                const dailyLimit = Number(participant && participant.limite_aulas_dia != null
+                    ? participant.limite_aulas_dia
+                    : 5);
+                const weeklyLoad = currentLoads.get(participantId) || 0;
+                const projectedLoad = getTeacherLoadTotals(assignments.concat(candidateAssignment)).get(participantId) || 0;
+                const dailyLoad = teacherAssignments.filter(function (assignment) {
+                    return String(assignment.dia_semana) === String(day) &&
+                        assignmentTeacherIds(assignment).includes(participantId);
+                }).length;
+                if (projectedLoad > weeklyLimit) reasons.push('limite semanal de ' + (participant && participant.nome || 'professor') + ' atingido');
+                if (dailyLoad >= dailyLimit) reasons.push('limite diário de ' + (participant && participant.nome || 'professor') + ' atingido');
+                if (participantId === teacherId) {
+                    primaryMetrics = {
+                        weeklyLoad: weeklyLoad,
+                        weeklyLimit: weeklyLimit,
+                        dailyLoad: dailyLoad,
+                        dailyLimit: dailyLimit
+                    };
+                }
+            });
             return {
                 id: teacher.id,
                 nome: teacher.nome || 'Professor',
-                weeklyLoad: weeklyLoad,
-                weeklyLimit: weeklyLimit,
-                dailyLoad: dailyLoad,
-                dailyLimit: dailyLimit,
+                displayName: coTeacher ? firstName(teacher.nome) + ' / ' + firstName(coTeacher.nome) : teacher.nome,
+                co_professor_id: coTeacherId ? Number(coTeacherId) : null,
+                co_professor_nome: coTeacher ? coTeacher.nome : '',
+                weeklyLoad: primaryMetrics.weeklyLoad,
+                weeklyLimit: primaryMetrics.weeklyLimit,
+                dailyLoad: primaryMetrics.dailyLoad,
+                dailyLimit: primaryMetrics.dailyLimit,
                 available: reasons.length === 0,
                 reason: reasons.join('; ')
             };
@@ -6012,7 +7192,7 @@
                     teacher.dailyLoad + '/' + teacher.dailyLimit + ' no dia'
                     : ' · ' + teacher.reason;
                 return '<option value="' + h(teacher.id) + '"' + disabled + '>' +
-                    h(teacher.nome + detail) + '</option>';
+                    h((teacher.displayName || teacher.nome) + detail) + '</option>';
             }).join('');
         teacherSelect.disabled = availableTeachers.length === 0;
         if (availableTeachers.some(function (teacher) { return String(teacher.id) === previousTeacherId; })) {
@@ -6122,6 +7302,8 @@
             disciplina_nome: discipline.nome,
             professor_id: Number(teacherId),
             professor_nome: teacher.nome,
+            co_professor_id: teacherOption.co_professor_id,
+            co_professor_nome: teacherOption.co_professor_nome,
             hora_inicio: slot.hora_inicio,
             hora_fim: slot.hora_fim,
             origem: PRE_GENERATION_INJECTION_ORIGIN
@@ -6412,7 +7594,6 @@
                 incrementCount(isCurrent ? currentByClass : initialByClass, assignment.turma_id);
                 incrementCount(isCurrent ? currentByDiscipline : initialByDiscipline, assignment.disciplina_id);
                 if (!isCurrent) return;
-                incrementCount(currentByTeacher, assignment.professor_id);
                 const key = laboratoryClassDisciplineKey(assignment.turma_id, assignment.disciplina_id);
                 incrementCount(currentByClassDiscipline, key);
                 if (!assignmentsByClassDiscipline.has(key)) assignmentsByClassDiscipline.set(key, []);
@@ -6421,6 +7602,9 @@
         }
         indexAssignments(originalAssignments, false);
         indexAssignments(currentAssignments, true);
+        getTeacherLoadTotals(currentAssignments).forEach(function (load, teacherId) {
+            currentByTeacher.set(String(teacherId), load);
+        });
 
         const classRows = Array.from(classIds).map(function (classId) {
             const initial = initialByClass.get(classId) || 0;
@@ -6497,17 +7681,24 @@
         if (!pending.length) return '<div class="laboratory-tab-empty">Todos os professores mantêm as aulas da grade inicial neste rascunho.</div>';
         const pendingByTeacher = new Map();
         pending.forEach(function (assignment) {
-            const teacherId = String(assignment.professor_id);
-            pendingByTeacher.set(teacherId, (pendingByTeacher.get(teacherId) || 0) + 1);
+            assignmentTeacherIds(assignment).forEach(function (teacherId) {
+                pendingByTeacher.set(teacherId, (pendingByTeacher.get(teacherId) || 0) + 1);
+            });
         });
         const rows = pending.map(function (assignment) {
             const slot = analysis.slotById.get(String(assignment.horario_id)) || {};
-            const teacher = analysis.teacherById.get(String(assignment.professor_id));
-            const teacherAssignments = Number(analysis.currentByTeacher.get(String(assignment.professor_id)) || 0);
-            const teacherPending = pendingByTeacher.get(String(assignment.professor_id)) || 0;
-            const weeklyLimit = Number(teacher && teacher.carga_horaria_semanal != null
-                ? teacher.carga_horaria_semanal
-                : 40);
+            const teacherIds = assignmentTeacherIds(assignment);
+            const teacherLoads = teacherIds.map(function (teacherId) {
+                const participant = analysis.teacherById.get(teacherId);
+                const load = Number(analysis.currentByTeacher.get(teacherId) || 0);
+                const limit = Number(participant && participant.carga_horaria_semanal != null
+                    ? participant.carga_horaria_semanal
+                    : 40);
+                return (participant && participant.nome || 'Professor') + ' ' + load + '/' + limit;
+            });
+            const teacherPending = Math.max.apply(null, teacherIds.map(function (teacherId) {
+                return Number(pendingByTeacher.get(teacherId) || 0);
+            }).concat([0]));
             const classDisciplineKey = laboratoryClassDisciplineKey(assignment.turma_id, assignment.disciplina_id);
             const demand = analysis.demandsByClassDiscipline.get(classDisciplineKey);
             const allocatedForDemand = analysis.currentByClassDiscipline.get(classDisciplineKey) || 0;
@@ -6528,7 +7719,7 @@
                 h(assignment.id) + '"><i class="bi bi-arrow-return-left" aria-hidden="true"></i><span>Devolver aula</span></button>';
             const replacementInfo = replacement
                 ? '<span class="laboratory-replacement-info">Cobertura atual: ' +
-                h(replacement.professor_nome || (analysis.teacherById.get(String(replacement.professor_id)) || {}).nome || 'Professor') +
+                h(assignmentTeacherDisplay(replacement)) +
                 ' · ' + h(replacement.dia_semana || '') +
                 (replacementSlot && replacementSlot.hora_inicio
                     ? ' ' + h(replacementSlot.hora_inicio + '–' + replacementSlot.hora_fim)
@@ -6537,12 +7728,12 @@
             return '<li class="laboratory-pending-item"><strong>' +
                 h(assignment.disciplina_nome || (analysis.disciplineById.get(String(assignment.disciplina_id)) || {}).nome || 'Disciplina') +
                 '</strong><span>Professor sem a aula original: ' +
-                h(assignment.professor_nome || (analysis.teacherById.get(String(assignment.professor_id)) || {}).nome || 'Professor') +
+                h(assignmentTeacherDisplay(assignment)) +
                 '</span><span>Turma e horário original: ' +
                 h((analysis.classById.get(String(assignment.turma_id)) || {}).nome || 'Turma') +
                 ' · ' + h(time) + '</span>' +
-                '<span>Aulas do professor no rascunho: <strong>' + teacherAssignments + ' / ' + weeklyLimit +
-                ' semanais</strong> · ' + teacherPending + ' pendência(s) deste professor</span>' +
+                '<span>Carga semanal no rascunho: <strong>' + teacherLoads.join(' · ') +
+                '</strong> · ' + teacherPending + ' pendência(s) envolvendo esta atribuição</span>' +
                 '<span>Aulas da disciplina nesta turma: <strong>' + allocatedForDemand +
                 (demand ? ' / ' + demand.aulas_semanais + ' previstas' : ' alocada(s) · sem demanda cadastrada') +
                 '</strong></span>' + replacementInfo +
@@ -6899,6 +8090,9 @@
                     motivo: previousFailure && previousFailure.motivo
                         ? previousFailure.motivo
                         : 'Pendência após a geração e os ajustes manuais.',
+                    impedimentosDocentes: previousFailure && Array.isArray(previousFailure.impedimentosDocentes)
+                        ? previousFailure.impedimentosDocentes
+                        : [],
                     professores: previousFailure && Array.isArray(previousFailure.professores)
                         ? previousFailure.professores
                         : []
@@ -6922,15 +8116,14 @@
             });
         });
         const totalPendentes = Math.max(0, totalPrevistas - totalAtendidas);
+        const teacherLoads = getTeacherLoadTotals(state.assignments);
         const teacherReports = activeRecords(KEYS.professores, ['ativo']).map(function (teacher) {
-            const teacherAssignments = state.assignments.filter(function (assignment) {
-                return String(assignment.professor_id) === String(teacher.id);
-            });
+            const cargaAlocada = teacherLoads.get(String(teacher.id)) || 0;
             return {
                 professor_id: Number(teacher.id),
                 professor_nome: teacher.nome || 'Professor',
-                carga_alocada: teacherAssignments.length,
-                carga_total: teacherAssignments.length
+                carga_alocada: cargaAlocada,
+                carga_total: cargaAlocada
             };
         });
         state.lastGenerationReport = Object.assign({}, state.lastGenerationReport, {
@@ -7029,15 +8222,27 @@
                 String(assignment.dia_semana) === String(original.dia_semana) &&
                 String(assignment.horario_id) === String(original.horario_id);
         })) throw new Error('O horário original da turma já está ocupado por outra aula. Libere-o antes de devolver esta aula.');
+        const originalTeacherIds = assignmentTeacherIds(original);
         if (remaining.some(function (assignment) {
-            return String(assignment.professor_id) === String(original.professor_id) &&
+            return assignmentTeacherIds(assignment).some(function (teacherId) {
+                return originalTeacherIds.includes(teacherId);
+            }) &&
                 String(assignment.dia_semana) === String(original.dia_semana) &&
                 String(assignment.horario_id) === String(original.horario_id);
-        })) throw new Error('O professor original já tem outra aula neste horário. Libere o período antes de devolver esta aula.');
-        const availability = getTeacherAvailability(original.professor_id, original.dia_semana, original.horario_id);
-        if (availability.isPrd) throw new Error('O professor original está em PRD neste dia e não pode receber a aula devolvida.');
-        if (availability.available === false && !window.confirm(
-            'O professor original está marcado como indisponível neste horário. Deseja devolver a aula mesmo assim?'
+        })) throw new Error('Um dos professores originais já tem outra aula neste horário. Libere o período antes de devolver esta aula.');
+        const availabilities = originalTeacherIds.map(function (teacherId) {
+            return {
+                name: nameById(KEYS.professores, teacherId, 'Professor'),
+                value: getTeacherAvailability(teacherId, original.dia_semana, original.horario_id)
+            };
+        });
+        const prdTeacher = availabilities.find(function (item) { return item.value.isPrd; });
+        if (prdTeacher) throw new Error(prdTeacher.name + ' está em PRD neste dia e não pode receber a aula devolvida.');
+        const unavailableTeachers = availabilities.filter(function (item) { return item.value.available === false; });
+        if (unavailableTeachers.length && !window.confirm(
+            unavailableTeachers.map(function (item) {
+                return item.name + ' está marcado como indisponível neste horário.';
+            }).join('\n') + '\nDeseja devolver a aula mesmo assim?'
         )) return;
         const restoredId = remaining.some(function (assignment) {
             return String(assignment.id) === String(original.id);
@@ -7162,6 +8367,7 @@
         const slot = findGradeScheduleSlot(state, slotId);
         const subject = findById(KEYS.disciplinas, subjectId);
         const teacher = findById(KEYS.professores, teacherId);
+        const coTeacher = getLinkedCoTeacher(subjectId, teacherId, turmaId);
         if (!turmaId || !slot || !subject || !teacher || slot.dia_semana !== day ||
             (slot.especial && (!Array.isArray(slot.turma_ids) ||
                 !slot.turma_ids.some(function (id) { return String(id) === turmaId; })))) {
@@ -7175,6 +8381,7 @@
                 String(protection.horario_id) === String(slotId);
         })) throw new Error('Este período está protegido para a turma e não pode receber uma aula.');
         const remainingAssignments = state.assignments.filter(function (item) { return String(item.id) !== assignmentId; });
+        const participants = [String(teacherId), coTeacher ? String(coTeacher.id) : ''].filter(Boolean);
         const conflict = state.assignments.find(function (item) {
             if (String(item.id) === assignmentId) return false;
             if (String(item.dia_semana) !== day) return false;
@@ -7182,10 +8389,11 @@
             const otherStart = otherSlot ? otherSlot.hora_inicio : item.hora_inicio;
             const otherEnd = otherSlot ? otherSlot.hora_fim : item.hora_fim;
             if (!timeRangesOverlap(slot.hora_inicio, slot.hora_fim, otherStart, otherEnd)) return false;
-            return String(item.turma_id) === turmaId || String(item.professor_id) === String(teacherId);
+            return String(item.turma_id) === turmaId ||
+                assignmentTeacherIds(item).some(function (id) { return participants.includes(id); });
         });
         const warnings = [];
-        if (conflict) warnings.push('Este horário já está ocupado para a turma ou para o professor.');
+        if (conflict) warnings.push('Este horário já está ocupado para a turma ou para um dos professores.');
         const demands = getDemandsForClass(turmaId);
         const demand = demands.find(function (item) { return String(item.disciplina_id) === String(subjectId); });
         const allocated = remainingAssignments.filter(function (item) {
@@ -7194,23 +8402,41 @@
         if (!demand) warnings.push('Esta disciplina não tem demanda cadastrada para a turma.');
         else if (allocated >= demand.aulas_semanais) warnings.push('A demanda semanal desta disciplina já foi atendida (' + allocated + ' / ' + demand.aulas_semanais + ').');
 
-        const availability = getTeacherAvailability(teacherId, day, slotId);
-        if (availability.isPrd) throw new Error('O professor está em PRD neste dia e não pode receber aulas.');
-        if (availability.available === false) warnings.push('O professor está marcado como indisponível neste período.');
-        const weeklyLimit = Number(teacher.carga_horaria_semanal == null ? 40 : teacher.carga_horaria_semanal);
-        const dailyLimit = Number(teacher.limite_aulas_dia == null ? 5 : teacher.limite_aulas_dia);
-        const weeklyLoad = remainingAssignments.filter(function (item) { return String(item.professor_id) === String(teacherId); }).length;
-        const dailyLoad = remainingAssignments.filter(function (item) {
-            return String(item.professor_id) === String(teacherId) && item.dia_semana === day;
-        }).length;
-        if (weeklyLoad >= weeklyLimit) warnings.push('O professor atingirá ou ultrapassará o limite semanal (' + weeklyLoad + ' / ' + weeklyLimit + ').');
-        if (dailyLoad >= dailyLimit) warnings.push('O professor atingirá ou ultrapassará o limite diário (' + dailyLoad + ' / ' + dailyLimit + ').');
+        const candidateAssignment = {
+            turma_id: Number(turmaId),
+            disciplina_id: subjectId,
+            professor_id: teacherId,
+            co_professor_id: coTeacher ? Number(coTeacher.id) : null
+        };
+        const projectedLoads = getTeacherLoadTotals(remainingAssignments.concat(candidateAssignment));
+        participants.forEach(function (participantId) {
+            const participant = findById(KEYS.professores, participantId);
+            const availability = getTeacherAvailability(participantId, day, slotId);
+            if (availability.isPrd) throw new Error((participant && participant.nome || 'O professor') + ' está em PRD neste dia e não pode receber aulas.');
+            if (availability.available === false) warnings.push((participant && participant.nome || 'Um professor') + ' está marcado como indisponível neste período.');
+            const weeklyLimit = Number(participant && participant.carga_horaria_semanal != null
+                ? participant.carga_horaria_semanal
+                : 40);
+            const dailyLimit = Number(participant && participant.limite_aulas_dia != null
+                ? participant.limite_aulas_dia
+                : 5);
+            const weeklyLoad = projectedLoads.get(String(participantId)) || 0;
+            const dailyLoad = remainingAssignments.filter(function (item) {
+                return item.dia_semana === day && assignmentTeacherIds(item).includes(String(participantId));
+            }).length;
+            if (weeklyLoad > weeklyLimit) warnings.push((participant && participant.nome || 'O professor') +
+                ' ultrapassará o limite semanal (' + weeklyLoad + ' / ' + weeklyLimit + ').');
+            if (dailyLoad >= dailyLimit) warnings.push((participant && participant.nome || 'O professor') +
+                ' atingirá ou ultrapassará o limite diário (' + dailyLoad + ' / ' + dailyLimit + ').');
+        });
         if (warnings.length && !window.confirm(warnings.join('\n') + '\n\nDeseja salvar mesmo assim?')) return;
         const updatedAssignment = Object.assign({}, oldAssignment || {}, {
             id: oldAssignment ? oldAssignment.id : nextId(state.assignments),
             turma_id: Number(turmaId), dia_semana: day, horario_id: slotId,
             disciplina_id: subjectId, disciplina_nome: subject.nome,
             professor_id: teacherId, professor_nome: teacher.nome,
+            co_professor_id: coTeacher ? Number(coTeacher.id) : null,
+            co_professor_nome: coTeacher ? coTeacher.nome : '',
             hora_inicio: slot.hora_inicio, hora_fim: slot.hora_fim, origem: 'manual'
         });
         state.assignments = oldAssignment
@@ -7306,22 +8532,34 @@
         })) {
             throw new Error('A turma já tem uma aula neste horário. Escolha um horário vazio.');
         }
+        const participants = assignmentTeacherIds(assignment);
         const teacherConflicts = otherAssignments.filter(function (item) {
-            if (String(item.professor_id) !== String(assignment.professor_id) || String(item.dia_semana) !== String(day)) return false;
+            if (!assignmentTeacherIds(item).some(function (id) { return participants.includes(id); }) ||
+                String(item.dia_semana) !== String(day)) return false;
             const otherSlot = findGradeScheduleSlot(state, item.horario_id);
             return timeRangesOverlap(slot.hora_inicio, slot.hora_fim,
                 otherSlot ? otherSlot.hora_inicio : item.hora_inicio,
                 otherSlot ? otherSlot.hora_fim : item.hora_fim);
         });
-        const availability = getTeacherAvailability(assignment.professor_id, day, slotId);
-        if (availability.isPrd) throw new Error('O professor está em PRD neste dia e a aula não pode ser movida para esse período.');
+        const availabilities = participants.map(function (teacherId) {
+            return {
+                id: teacherId,
+                name: nameById(KEYS.professores, teacherId, 'Professor'),
+                value: getTeacherAvailability(teacherId, day, slotId)
+            };
+        });
+        const prdTeacher = availabilities.find(function (item) { return item.value.isPrd; });
+        if (prdTeacher) throw new Error(prdTeacher.name + ' está em PRD neste dia e a aula não pode ser movida para esse período.');
         const conflictAction = teacherConflicts.length
             ? await chooseTeacherConflictAction(teacherConflicts)
             : 'keep';
         if (conflictAction === 'cancel') return;
         const removeTeacherConflicts = conflictAction === 'remove';
-        const warnings = [];
-        if (availability.available === false) warnings.push('O professor está marcado como indisponível neste período.');
+        const warnings = availabilities.filter(function (item) {
+            return item.value.available === false;
+        }).map(function (item) {
+            return item.name + ' está marcado como indisponível neste período.';
+        });
         if (warnings.length && !window.confirm(warnings.join('\n') + '\n\nDeseja mover a aula mesmo assim?')) return;
         if (removeTeacherConflicts) {
             const conflictingIds = new Set(teacherConflicts.map(function (item) { return String(item.id); }));
@@ -7425,8 +8663,10 @@
                     console.error('Falha ao restaurar a chave durante rollback:', key, rollbackError);
                 }
             });
+            invalidateSharedLinkLookup();
             throw new Error('Não foi possível restaurar o backup. Verifique o espaço disponível no navegador. ' + error.message);
         }
+        invalidateSharedLinkLookup();
         semesterMigrationComplete = false;
         availabilitySemester = getSemester();
         editing = null;
@@ -7505,7 +8745,9 @@
         const courseClassIds = new Set(courseClasses.map(function (turma) { return String(turma.id); }));
         const courseTeacherIds = new Set(allAssignments.filter(function (item) {
             return courseClassIds.has(String(item.turma_id));
-        }).map(function (item) { return String(item.professor_id || ''); }));
+        }).reduce(function (ids, item) {
+            return ids.concat(assignmentTeacherIds(item));
+        }, []));
         const reportTeachers = reportCourseFilter
             ? activeTeachers.filter(function (teacher) { return courseTeacherIds.has(String(teacher.id)); })
             : activeTeachers;
@@ -7518,7 +8760,7 @@
         const selectedDiscipline = disciplines.find(function (discipline) { return String(discipline.id) === reportDisciplineFilter; });
         const filteredAssignments = allAssignments.filter(function (item) {
             if (reportCourseFilter && !courseClassIds.has(String(item.turma_id))) return false;
-            if (reportTeacherFilter && String(item.professor_id) !== reportTeacherFilter) return false;
+            if (reportTeacherFilter && !assignmentTeacherIds(item).includes(reportTeacherFilter)) return false;
             if (reportTurmaFilter && String(item.turma_id) !== reportTurmaFilter) return false;
             if (reportDisciplineFilter && String(item.disciplina_id) !== reportDisciplineFilter) return false;
             if (!searchQuery) return true;
@@ -7526,7 +8768,8 @@
             const turma = findById(KEYS.turmas, item.turma_id);
             const discipline = findById(KEYS.disciplinas, item.disciplina_id);
             const searchable = [
-                item.professor_nome, teacher && teacher.nome, item.turma_nome, turma && turma.nome,
+                item.professor_nome, teacher && teacher.nome,
+                nameById(KEYS.professores, item.co_professor_id, ''), item.turma_nome, turma && turma.nome,
                 item.disciplina_nome, discipline && discipline.nome
             ].join(' ');
             return normalizeReportSearch(searchable).includes(searchQuery);
@@ -7543,12 +8786,15 @@
                         String(item.disciplina_id) === String(demand.disciplina_id);
                 });
                 if (reportTeacherFilter && !rawAllocated.some(function (item) {
-                    return String(item.professor_id) === reportTeacherFilter;
+                    return assignmentTeacherIds(item).includes(reportTeacherFilter);
                 })) return;
                 if (searchQuery) {
                     const teacherNames = rawAllocated.map(function (item) {
                         const teacher = findById(KEYS.professores, item.professor_id);
-                        return item.professor_nome || (teacher && teacher.nome) || '';
+                        return [
+                            item.professor_nome || (teacher && teacher.nome) || '',
+                            nameById(KEYS.professores, item.co_professor_id, '')
+                        ].join(' ');
                     }).join(' ');
                     const searchable = normalizeReportSearch([turma.nome, demand.disciplina_nome, teacherNames].join(' '));
                     if (!searchable.includes(searchQuery)) return;
@@ -7558,13 +8804,23 @@
                         String(item.disciplina_id) === String(demand.disciplina_id);
                 });
                 const teachersByDiscipline = new Map();
-                allocated.forEach(function (item) {
-                    const teacherId = String(item.professor_id || '');
+                const demandTeachers = new Set(allocated.reduce(function (ids, item) {
+                    return ids.concat(assignmentTeacherIds(item));
+                }, []));
+                const teacherLoads = getTeacherLoadTotals(allocated);
+                demandTeachers.forEach(function (teacherId) {
                     const teacher = findById(KEYS.professores, teacherId);
-                    const teacherName = item.professor_nome || (teacher && teacher.nome) || 'Sem professor';
-                    const summary = teachersByDiscipline.get(teacherId) || { nome: teacherName, aulas: 0 };
-                    summary.aulas += 1;
-                    teachersByDiscipline.set(teacherId, summary);
+                    const isShared = allocated.some(function (item) {
+                        return item.co_professor_id && assignmentTeacherIds(item).includes(teacherId);
+                    });
+                    teachersByDiscipline.set(teacherId, {
+                        nome: teacher ? teacher.nome :
+                            allocated.find(function (item) {
+                                return String(item.co_professor_id || '') === teacherId;
+                            })?.co_professor_nome || 'Professor',
+                        aulas: teacherLoads.get(teacherId) || 0,
+                        compartilhada: isShared
+                    });
                 });
                 demandRows.push({
                     turma: turma.nome || 'Turma',
@@ -7600,10 +8856,11 @@
         const completion = totalDemand ? Math.round((totalDemand - totalPending) / totalDemand * 100) : 0;
         const teachersInScope = reportCourseFilter ? reportTeachers : teachers;
         const teacherTotals = new Map(teachersInScope.map(function (teacher) {
-            return [String(teacher.id), { id: teacher.id, nome: teacher.nome || 'Professor', aulas: 0 }];
+            return [String(teacher.id), { id: teacher.id, nome: teacher.nome || 'Professor', aulas: 0, compartilhada: false }];
         }));
         const classTotals = new Map();
         const disciplineTotals = new Map();
+        const assignmentLoads = getTeacherLoadTotals(filteredAssignments);
         filteredAssignments.forEach(function (item) {
             const teacherId = String(item.professor_id || '');
             const classId = String(item.turma_id || '');
@@ -7617,7 +8874,6 @@
             if (!teacherTotals.has(teacherId)) {
                 teacherTotals.set(teacherId, { id: teacherId, nome: teacherName, aulas: 0 });
             }
-            teacherTotals.get(teacherId).aulas += 1;
             const classSummary = classTotals.get(classId) || { id: classId, nome: className, aulas: 0 };
             classSummary.aulas += 1;
             classTotals.set(classId, classSummary);
@@ -7626,6 +8882,17 @@
             };
             disciplineSummary.aulas += 1;
             disciplineTotals.set(disciplineId, disciplineSummary);
+        });
+        assignmentLoads.forEach(function (load, teacherId) {
+            const teacher = findById(KEYS.professores, teacherId);
+            if (!teacherTotals.has(teacherId)) {
+                teacherTotals.set(teacherId, { id: teacherId, nome: teacher ? teacher.nome : 'Professor', aulas: 0, compartilhada: false });
+            }
+            teacherTotals.get(teacherId).aulas += load;
+            teacherTotals.get(teacherId).compartilhada = filteredAssignments.some(function (assignment) {
+                return getAssignmentCoTeacher(assignment) &&
+                    assignmentTeacherIds(assignment).includes(String(teacherId));
+            });
         });
         const hasNarrowingFilter = Boolean(reportCourseFilter || searchQuery || reportTeacherFilter || reportTurmaFilter || reportDisciplineFilter);
         const teacherRanking = Array.from(teacherTotals.values()).filter(function (teacher) {
@@ -7676,6 +8943,7 @@
                 const width = item.aulas ? Math.max(3, Math.round(item.aulas / maximum * 100)) : 0;
                 const color = item.id ? subjectColor(item.id) : '#dceeff';
                 return '<div class="report-bar-row"><span class="report-bar-label" title="' + h(item.nome) + '">' + h(item.nome) +
+                    (item.compartilhada ? ' <span class="shared-teacher-badge">Co-docência</span>' : '') +
                     '</span><div class="report-bar-track"><i style="width:' + width + '%;--report-bar-color:' + color + '"></i></div>' +
                     '<strong>' + item.aulas + '</strong></div>';
             }).join('');
@@ -7686,6 +8954,7 @@
         const teacherRows = teacherRanking.map(function (teacher, index) {
             const share = filteredAssignments.length ? Math.round(teacher.aulas / filteredAssignments.length * 100) : 0;
             return '<tr><td><span class="report-rank">' + (index + 1) + '</span></td><td>' + h(teacher.nome) +
+                (teacher.compartilhada ? ' <span class="shared-teacher-badge">Co-docência</span>' : '') +
                 '</td><td class="text-end fw-semibold">' + teacher.aulas + '</td><td><div class="report-share"><i style="width:' +
                 share + '%"></i></div><span class="small text-muted">' + share + '% da grade</span></td></tr>';
         }).join('');
@@ -7717,7 +8986,9 @@
             const subjectList = subjects.map(function (row) {
                 const teacherList = row.professores.length
                     ? row.professores.map(function (teacher) {
-                        return h(teacher.nome) + ' <span class="report-teacher-lessons">(' + teacher.aulas + ')</span>';
+                        return h(teacher.nome) +
+                            (teacher.compartilhada ? ' <span class="shared-teacher-badge">Co-docência</span>' : '') +
+                            ' <span class="report-teacher-lessons">(' + teacher.aulas + ')</span>';
                     }).join(', ')
                     : '<span class="text-muted">Sem professor alocado</span>';
                 return '<div class="report-class-subject"><div class="report-class-subject-heading"><span class="demand-discipline"><i style="--demand-color:' +
@@ -7749,13 +9020,6 @@
                 '<div class="report-class-subjects">' + (subjectList || '<p class="text-muted mb-0">Nenhuma demanda cadastrada para esta turma.</p>') +
                 '</div>' + protectionSummary + '</article>';
         }).join('');
-        const generationCard = lastReport
-            ? '<div class="card mb-3"><div class="card-header d-flex justify-content-between align-items-center gap-2 flex-wrap"><strong>Última geração automática</strong><span class="badge text-bg-' +
-            (lastReport.completo ? 'success' : 'warning') + '">' + (lastReport.completo ? 'Completa' : 'Com pendências') + '</span></div><div class="card-body d-flex flex-wrap gap-4">' +
-            '<span>Gerada em <strong>' + h(formatDate(lastReport.geradoEm || lastReport.generatedAt)) + '</strong></span><span>Previstas <strong>' +
-            h(lastReport.totalPrevistas || 0) + '</strong></span><span>Preenchidas <strong>' + h(lastReport.totalAtendidas || 0) +
-            '</strong></span><span>Pendentes na geração <strong>' + h(lastReport.totalPendentes || 0) + '</strong></span></div></div>'
-            : '';
         const laboratoryAdjustments = Array.isArray(state.laboratoryAdjustments) ? state.laboratoryAdjustments : [];
         const laboratoryAdjustmentRows = laboratoryAdjustments.slice().reverse().map(function (adjustment) {
             return '<li><strong>' + h(formatDate(adjustment.aplicadoEm)) + '</strong> · ' +
@@ -7776,13 +9040,17 @@
             if (reportDisciplineFilter && String(failure.disciplina_id) !== reportDisciplineFilter) return false;
             const candidateTeachers = Array.isArray(failure.professores) ? failure.professores : [];
             if (reportTeacherFilter && candidateTeachers.length && !candidateTeachers.some(function (teacher) {
-                return String(teacher.id) === reportTeacherFilter;
+                return String(teacher.id) === reportTeacherFilter ||
+                    String(teacher.co_professor_id || '') === reportTeacherFilter;
             })) return false;
             if (!searchQuery) return true;
             return normalizeReportSearch([
                 failure.turma_nome,
                 failure.disciplina_nome,
-                candidateTeachers.map(function (teacher) { return teacher.nome; }).join(' ')
+                formatGenerationBlockers(failure),
+                candidateTeachers.map(function (teacher) {
+                    return [teacher.nome, teacher.co_professor_nome].filter(Boolean).join(' ');
+                }).join(' ')
             ].join(' ')).includes(searchQuery);
         });
         const generationFailureRows = visibleGenerationFailures.map(function (failure) {
@@ -7790,21 +9058,24 @@
             const teacherNames = candidateTeachers.map(function (teacher) {
                 return teacher.nome || nameById(KEYS.professores, teacher.id, 'Professor');
             });
+            const blockerDetails = formatGenerationBlockers(failure);
             return '<tr><td>' + h(failure.turma_nome || nameById(KEYS.turmas, failure.turma_id, 'Turma')) +
                 '</td><td>' + h(failure.disciplina_nome || nameById(KEYS.disciplinas, failure.disciplina_id, 'Disciplina')) +
                 '</td><td>' + h(failure.previstas == null ? '—' : failure.previstas) + '</td><td>' +
                 h(failure.atendidas == null ? '—' : failure.atendidas) + '</td><td><strong class="text-danger">' +
                 h(failure.pendentes || 0) + '</strong></td><td>' +
                 h(failure.motivo || 'O motivo não foi registrado. Gere novamente a grade para obter o diagnóstico.') +
+                (blockerDetails ? '<small class="d-block text-danger mt-1">Docente(s) que bloqueiam horário viável: ' +
+                    h(blockerDetails) + '</small>' : '') +
                 (teacherNames.length ? '<small class="d-block text-muted mt-1">Professores elegíveis: ' + h(teacherNames.join(', ')) + '</small>' : '') +
                 '</td></tr>';
         }).join('');
-        const generationPendingSection = lastReport
-            ? '<section class="card mb-3"><div class="card-header d-flex justify-content-between align-items-center gap-2 flex-wrap"><strong>Pendências da última geração e possíveis causas</strong>' +
+        const generationPendingDetails = lastReport
+            ? '<div class="border-top mt-3 pt-3"><div class="d-flex justify-content-between align-items-center gap-2 flex-wrap"><strong>Pendências da última geração e possíveis causas</strong>' +
             '<span class="badge text-bg-' + (Number(lastReport.totalPendentes || 0) ? 'warning' : 'success') + '">' +
             h(lastReport.totalPendentes || 0) + ' aula(s) pendente(s)</span>' +
             renderDataSectionToggle('report-pending-details', 'Mostrar detalhes', 'Recolher detalhes') + '</div>' +
-            renderDataSectionContent('report-pending-details', '<div class="card-body">' +
+            renderDataSectionContent('report-pending-details',
                 (Number(lastReport.totalPendentes || 0) === 0
                     ? '<p class="text-success mb-0">A última geração não deixou pendências.</p>'
                     : recordedGenerationFailures.length
@@ -7812,8 +9083,22 @@
                             ? '<div class="table-responsive"><table class="table table-sm table-striped align-middle mb-0"><thead><tr><th>Turma</th><th>Disciplina</th><th>Previstas</th><th>Alocadas</th><th>Faltantes</th><th>Possível causa</th></tr></thead><tbody>' +
                             generationFailureRows + '</tbody></table></div>'
                             : '<p class="text-muted mb-0">Nenhuma pendência corresponde aos filtros atuais.</p>')
-                        : '<div class="alert alert-warning mb-0">Esta geração não guardou o detalhamento das causas. Gere a grade novamente para registrar o diagnóstico das pendências.</div>') +
-                '</div>') + '</section>'
+                        : '<div class="alert alert-warning mb-0">Esta geração não guardou o detalhamento das causas. Gere a grade novamente para registrar o diagnóstico das pendências.</div>'),
+                'mt-3') + '</div>'
+            : '';
+        const generationCard = lastReport
+            ? '<section class="card mb-3"><div class="card-header d-flex justify-content-between align-items-center gap-2 flex-wrap"><strong>Última geração automática</strong><span class="badge text-bg-' +
+            (lastReport.completo ? 'success' : 'warning') + '">' + (lastReport.completo ? 'Completa' : 'Com pendências') + '</span></div><div class="card-body">' +
+            '<div class="d-flex flex-wrap gap-4"><span>Gerada em <strong>' + h(formatDate(lastReport.geradoEm || lastReport.generatedAt)) + '</strong></span><span>Previstas <strong>' +
+            h(lastReport.totalPrevistas || 0) + '</strong></span><span>Preenchidas <strong>' + h(lastReport.totalAtendidas || 0) +
+            '</strong></span><span>Pendentes na geração <strong>' + h(lastReport.totalPendentes || 0) +
+            '</strong></span><span>Taxa de alocação <strong>' +
+            h(lastReport.percentual == null ? 0 : lastReport.percentual) + '%</strong></span><span>Tempo de geração <strong>' +
+            h(lastReport.tempo || (state.qdpInfo && state.qdpInfo.tempo) || '—') + '</strong></span></div>' +
+            generationPendingDetails + '</div></section>'
+            : '';
+        const reportTeacherAvailabilitySection = selectedTeacher
+            ? renderTeacherAvailabilitySummary([selectedTeacher.id], getGradeScheduleSlots(state))
             : '';
         const reportTeacherOptions = '<option value="">Todos os professores</option>' + reportTeachers.map(function (teacher) {
             return '<option value="' + h(teacher.id) + '"' + (String(teacher.id) === reportTeacherFilter ? ' selected' : '') + '>' +
@@ -7865,10 +9150,11 @@
             }).length + ' com aulas no recorte</small></div></div>' +
             '<div class="col-6 col-xl-3"><div class="card report-kpi"><span>Turmas com aula</span><strong>' + classRanking.length + '</strong><small>de ' + reportClasses.length + ' no recorte</small></div></div>' +
             '<div class="col-6 col-xl-3"><div class="card report-kpi"><span>Atendimento das demandas</span><strong>' + completion + '%</strong><small>' + totalPending + ' aula(s) pendente(s) · ' + totalDemand + ' previstas</small></div></div></div>' +
-            generationCard + laboratoryAdjustmentSection +
+            laboratoryAdjustmentSection +
             '<div class="row g-3 mb-3"><div class="col-xl-6">' + teacherRankingSection + '</div>' +
-            '<div class="col-xl-6">' + pieChart('Distribuição de aulas por disciplina', disciplineRanking, function (item) { return subjectColor(item.id); }) + '</div></div></div>' +
-            generationPendingSection +
+            '<div class="col-xl-6">' + pieChart('Distribuição de aulas por disciplina', disciplineRanking, function (item) { return subjectColor(item.id); }) + '</div></div>' +
+            renderTeacherWorkloadChart(reportTeachers, filteredAssignments) + '</div>' +
+            reportTeacherAvailabilitySection + generationCard +
             '<section class="report-class-list"><div class="report-class-list-heading d-flex justify-content-between align-items-center gap-2 flex-wrap"><div><h2>Resumo por turma</h2><p>Disciplinas, aulas previstas e professores responsáveis.</p></div>' +
             renderDataSectionToggle('report-class-summaries', 'Mostrar turmas', 'Recolher turmas') + '</div>' +
             renderDataSectionContent('report-class-summaries',
@@ -8085,19 +9371,11 @@
                 '</h3><p>' + h(step.description) + '</p><ul>' + items + '</ul></div></li>';
         }).join('');
         const releaseUpdates = [
-            'Painel repaginado com logo e fotos ampliadas da equipe; ao passar o mouse, cada foto mostra função, setor e contatos.',
-            'Removidas as seções Acesso rápido e Indisponibilidades do painel; notas recentes foram aproximadas do topo.',
-            'Gráficos de rosca e barras para cursos, professores, disciplinas e turmas, além de indicadores operacionais do semestre.',
-            'Owlly, mascote coruja do Owltime, apresentada ao lado da logo nos cards do Painel e de Sobre; no Ninho, traz um guia rápido interativo para explorar e baixar seus wallpapers favoritos.',
-            'Página Configurações acessível pela engrenagem identificada no cabeçalho; roxo é a cor padrão e há opções para personalizar o tema.',
-            'Menu alternável entre botão hambúrguer (abre/fecha) e expansão ao passar o mouse; hover é o padrão e oculta o botão. Há densidade confortável ou compacta e restauração dos padrões.',
-            'Repositório com exportações XLSX/PDF e modelos CSV/XLSX para cadastros compatíveis.',
-            'Glossário com resumos dos módulos e botão Saiba mais nas telas, com explicações em janela e textos de apoio mais enxutos.',
-            'Vigências e substituições por turma ou saída do campus, com validação de compatibilidade, impactos bloqueados e preservação da grade-base.',
-            'Declarações docentes com motivo, abrangência, turmas, disciplinas, aulas transferidas ou bloqueadas e seus motivos.',
-            'Busca global pela corujinha: encontre professores, turmas e outros registros digitando e abra o item correspondente no módulo.',
-            'Botão WhatsApp ao lado do telefone do professor, links de Configurações, Armazenamento e Sobre no cabeçalho e documentação atualizada no README.',
-            'Versão 1.6 concluída com a central de tutoriais em formato de galeria, player integrado e destaque para o vídeo-resumo sem alterar o tamanho dos demais.'
+            'Filtros dinâmicos na Grade oficial: filtre por professor, compare dois docentes e restrinja a visualização a pares de co-docência.',
+            'As indisponibilidades dos professores selecionados aparecem na Grade e acompanham os relatórios e exportações individuais por docente.',
+            'A geração da grade exibe acompanhamento detalhado, incluindo progresso, tempo decorrido e diagnóstico das pendências.',
+            'Os relatórios de geração organizam indicadores, pendências e causas em uma apresentação mais clara, com PDF completo.',
+            'Co-docência considera a disponibilidade dos dois docentes e divide a carga semanal, favorecendo o primeiro professor quando o total é ímpar.'
         ];
         const releaseUpdateItems = releaseUpdates.map(function (item) {
             return '<li><i class="bi bi-check-circle-fill" aria-hidden="true"></i><span>' + h(item) + '</span></li>';
@@ -8129,23 +9407,24 @@
             '<h2 class="h4 mb-1">Experiências que se complementam</h2>' +
             '<p class="text-muted mb-0">Desenvolvimento, desempenho e prática escolar reunidos em um só projeto.</p></div></div>' +
             '<div class="row g-3">' + people + '</div>' +
-            '<section class="about-workflow"><div class="about-team-heading"><div><span class="about-eyebrow">Do planejamento ao acompanhamento</span>' +
+            '<details class="about-collapsible-section"><summary><i class="bi bi-signpost-2" aria-hidden="true"></i><span>Como o Owltime funciona e suas tecnologias</span><i class="bi bi-chevron-down" aria-hidden="true"></i></summary>' +
+            '<div class="about-collapsible-content"><section class="about-workflow"><div class="about-team-heading"><div><span class="about-eyebrow">Do planejamento ao acompanhamento</span>' +
             '<h2 class="h4 mb-1">Como o Owltime funciona</h2><p class="text-muted mb-0">Conheça as etapas para sair dos cadastros e chegar à grade pronta para acompanhar.</p></div></div>' +
             '<ol class="about-flow-list">' + workflowSteps + '</ol>' +
             '<section class="about-project-details"><div class="about-team-heading"><div><span class="about-eyebrow">Sobre a aplicação</span>' +
             '<h2 class="h4 mb-1">Tecnologia e funcionamento</h2><p class="text-muted mb-0">Uma aplicação web leve, acessada pelo navegador.</p></div></div>' +
-            '<div class="about-details-grid">' + projectDetailCards + '</div></section></section>' +
-            '<section class="about-release-section"><div class="about-team-heading"><div><span class="about-eyebrow">Novidades da versão ' + h(APP_VERSION) + '</span>' +
-            '<h2 class="h4 mb-1">Atualizações implementadas no Owltime ' + h(APP_VERSION) + '</h2><p class="text-muted mb-0">Resumo dos principais recursos e melhorias desta atualização.</p></div></div>' +
-            '<ul class="about-release-list">' + releaseUpdateItems + '</ul></section>' +
-            '<section class="about-data-section"><div class="about-team-heading"><div><span class="about-eyebrow">Privacidade e segurança</span>' +
-            '<h2 class="h4 mb-1">Sobre os seus dados</h2><p class="text-muted mb-0">Entenda onde as informações ficam e como evitar perdê-las.</p></div></div>' +
-            '<div class="about-data-grid"><article class="about-data-card"><span class="about-detail-icon"><i class="bi bi-device-hdd" aria-hidden="true"></i></span>' +
+            '<div class="about-details-grid">' + projectDetailCards + '</div></section></section></div></details>' +
+            '<section class="card about-release-card"><div class="card-header"><div><span class="about-eyebrow">Novidades da versão ' + h(APP_VERSION) + '</span>' +
+            '<h2 class="h5 mb-1">O que chegou no Owltime ' + h(APP_VERSION) + '</h2><p class="small mb-0">Recursos para planejar, consultar e acompanhar a rotina escolar.</p></div>' +
+            '<span class="about-release-version">' + h(APP_VERSION) + '</span></div><ul class="about-release-list">' + releaseUpdateItems + '</ul></section>' +
+            '<details class="about-collapsible-section about-data-section"><summary><i class="bi bi-shield-lock" aria-hidden="true"></i>' +
+            '<span>Privacidade e segurança dos seus dados</span><i class="bi bi-chevron-down" aria-hidden="true"></i></summary>' +
+            '<div class="about-collapsible-content"><div class="about-data-grid"><article class="about-data-card"><span class="about-detail-icon"><i class="bi bi-device-hdd" aria-hidden="true"></i></span>' +
             '<div><h3>Salvos neste navegador</h3><p>Cadastros, vínculos, demandas, notas e grades ficam no armazenamento local do navegador deste dispositivo. Os dados não são sincronizados entre dispositivos e o Owltime não os envia para um servidor.</p></div></article>' +
             '<article class="about-data-card"><span class="about-detail-icon"><i class="bi bi-cloud-arrow-down" aria-hidden="true"></i></span>' +
             '<div><h3>Faça backups regularmente</h3><p>Em <strong>Armazenamento e backup</strong>, exporte uma cópia e guarde-a em local seguro. Se limpar os dados do navegador ou trocar de dispositivo, importe o backup para recuperar o trabalho.</p></div></article>' +
             '<article class="about-data-card about-data-warning"><span class="about-detail-icon"><i class="bi bi-shield-exclamation" aria-hidden="true"></i></span>' +
-            '<div><h3>Limites de acesso</h3><p>O Owltime não tem login nem controle de acesso. Qualquer pessoa que use o mesmo perfil do navegador pode ver ou alterar os registros. Evite armazenar informações que exijam sigilo ou proteção especial.</p></div></article></div></section></section>';
+            '<div><h3>Limites de acesso</h3><p>O Owltime não tem login nem controle de acesso. Qualquer pessoa que use o mesmo perfil do navegador pode ver ou alterar os registros. Evite armazenar informações que exijam sigilo ou proteção especial.</p></div></article></div></div></details></section>';
     }
 
     function globalSearchRelatedNames(record, relationCache) {
@@ -8316,6 +9595,7 @@
             else view.innerHTML = '<div class="empty-state"><i class="bi bi-exclamation-circle"></i>Página não encontrada.</div>';
             sortSelectOptions(view);
             ensureInputPlaceholders();
+            updatePageActionWheel();
             if (route === 'tutoriais') {
                 const tutorialDialog = document.getElementById('tutorial-player-dialog');
                 const tutorialPlayer = document.getElementById('tutorial-player-frame');
@@ -8350,6 +9630,7 @@
                 '<div class="alert alert-danger">' + h(error.message || 'Erro inesperado ao carregar dados locais.') + '</div>' +
                 '<a class="btn btn-outline-primary" href="#/armazenamento">Abrir armazenamento e backup</a>';
         }
+        updateScrollButtonVisibility();
     }
 
     function collectForm(form, fields) {
@@ -8421,7 +9702,7 @@
                 values.disponivel = 0;
                 const grade = readSimulation(values.semestre_letivo);
                 const matchingLessons = grade.assignments.filter(function (assignment) {
-                    return String(assignment.professor_id) === String(values.professor_id) &&
+                    return assignmentTeacherIds(assignment).includes(String(values.professor_id)) &&
                         String(assignment.dia_semana) === String(values.dia_semana) &&
                         (!editing || editing.route !== route || String(assignment.id) !== String(editing.record.id));
                 });
@@ -8443,6 +9724,16 @@
         if (route === 'vinculos') {
             if (!/^\d{4}\/[12]$/.test(String(values.semestre_letivo || ''))) {
                 throw new Error('Informe o semestre do vínculo no formato AAAA/1 ou AAAA/2.');
+            }
+            if (values.co_professor_id) {
+                if (String(values.co_professor_id) === String(values.professor_id)) {
+                    throw new Error('O segundo professor deve ser diferente do primeiro.');
+                }
+                const coProfessor = findById(KEYS.professores, values.co_professor_id);
+                if (!coProfessor || (coProfessor.status &&
+                    !['ativo', 'ativa'].includes(String(coProfessor.status).toLowerCase()))) {
+                    throw new Error('O segundo professor deve estar ativo no cadastro.');
+                }
             }
             const duplicate = readRecords(spec.key).some(function (row) {
                 return String(row.id) !== String(editing && editing.id) &&
@@ -8570,9 +9861,16 @@
             }), 'Eventos');
         }
         if (route === 'professores') {
-            [KEYS.vinculos, KEYS.disponibilidade].forEach(function (key) {
-                saveRecords(key, readRecords(key).filter(function (item) { return String(item.professor_id) !== String(id); }), key);
-            });
+            saveRecords(KEYS.vinculos, readRecords(KEYS.vinculos).filter(function (item) {
+                return String(item.professor_id) !== String(id);
+            }).map(function (item) {
+                return String(item.co_professor_id) === String(id)
+                    ? Object.assign({}, item, { co_professor_id: null })
+                    : item;
+            }), KEYS.vinculos);
+            saveRecords(KEYS.disponibilidade, readRecords(KEYS.disponibilidade).filter(function (item) {
+                return String(item.professor_id) !== String(id);
+            }), KEYS.disponibilidade);
         }
         if (route === 'disciplinas') {
             [KEYS.vinculos, KEYS.demandas].forEach(function (key) {
@@ -8685,11 +9983,16 @@
                 });
             }), 'Eventos');
         } else if (route === 'professores') {
-            [KEYS.vinculos, KEYS.disponibilidade].forEach(function (key) {
-                saveRecords(key, readRecords(key).filter(function (item) {
-                    return !actualIds.has(String(item.professor_id));
-                }), key);
-            });
+            saveRecords(KEYS.vinculos, readRecords(KEYS.vinculos).filter(function (item) {
+                return !actualIds.has(String(item.professor_id));
+            }).map(function (item) {
+                return actualIds.has(String(item.co_professor_id))
+                    ? Object.assign({}, item, { co_professor_id: null })
+                    : item;
+            }), KEYS.vinculos);
+            saveRecords(KEYS.disponibilidade, readRecords(KEYS.disponibilidade).filter(function (item) {
+                return !actualIds.has(String(item.professor_id));
+            }), KEYS.disponibilidade);
         } else if (route === 'disciplinas') {
             [KEYS.vinculos, KEYS.demandas].forEach(function (key) {
                 saveRecords(key, readRecords(key).filter(function (item) {
@@ -8757,7 +10060,9 @@
         readRecords(KEYS.horarios).concat(state.specialSlots || []).forEach(function (slot) {
             slotMap[String(slot.id)] = slot;
         });
-        effectiveAssignments.forEach(function (item) {
+        effectiveAssignments.filter(function (item) {
+            return !reportTeacherFilter || assignmentTeacherIds(item).includes(String(reportTeacherFilter));
+        }).forEach(function (item) {
             const slot = slotMap[String(item.horario_id)] || {};
             rows.push([
                 semester,
@@ -8767,9 +10072,24 @@
                 slot.hora_inicio || item.hora_inicio || '',
                 slot.hora_fim || item.hora_fim || '',
                 item.disciplina_nome || nameById(KEYS.disciplinas, item.disciplina_id, ''),
-                item.professor_nome || nameById(KEYS.professores, item.professor_id, '')
+                assignmentTeacherDisplay(item)
             ]);
         });
+        if (reportTeacherFilter) {
+            const teacher = findById(KEYS.professores, reportTeacherFilter);
+            getTeacherUnavailablePeriods(reportTeacherFilter, getGradeScheduleSlots(state)).forEach(function (period) {
+                rows.push([
+                    semester,
+                    'Indisponibilidade docente',
+                    '',
+                    period.dia_semana || '',
+                    period.hora_inicio || '',
+                    period.hora_fim || '',
+                    period.isPrd ? 'PRD · sem aulas' : 'Indisponível',
+                    teacher ? teacher.nome : 'Professor'
+                ]);
+            });
+        }
         getGradeProtections(semester).forEach(function (protection) {
             const slot = slotMap[String(protection.horario_id)] || {};
             rows.push([
@@ -8796,17 +10116,26 @@
     }
 
     function getIndividualSchedule(type, entityId) {
-        const collection = type === 'turma' ? KEYS.turmas : KEYS.professores;
-        const entity = findById(collection, entityId);
-        if (!entity) throw new Error('Selecione uma turma ou professor válido para exportar.');
         const semester = getSemester();
         const state = readSimulation(semester);
         const effectiveAssignments = getCurrentGradeAssignments(state.assignments || [], semester);
+        const selectedPair = type === 'codocencia'
+            ? getCoTeachingPairs(effectiveAssignments).find(function (pair) {
+                return pair.value === String(entityId);
+            })
+            : null;
+        const collection = type === 'turma' ? KEYS.turmas : KEYS.professores;
+        const entity = type === 'codocencia'
+            ? selectedPair ? { id: selectedPair.value, nome: selectedPair.label } : null
+            : findById(collection, entityId);
+        if (!entity) throw new Error('Selecione uma turma, professor ou co-docência válida para exportar.');
         const slots = readRecords(KEYS.horarios).concat(state.specialSlots || []);
         const slotMap = {};
         slots.forEach(function (slot) { slotMap[String(slot.id)] = slot; });
         const assignments = effectiveAssignments.filter(function (assignment) {
-            return String(type === 'turma' ? assignment.turma_id : assignment.professor_id) === String(entityId);
+            if (type === 'turma') return String(assignment.turma_id) === String(entityId);
+            if (type === 'codocencia') return assignmentCoTeachingKey(assignment) === String(entityId);
+            return assignmentTeacherIds(assignment).includes(String(entityId));
         }).slice().sort(function (a, b) {
             const dayA = DAYS.indexOf(String(a.dia_semana || ''));
             const dayB = DAYS.indexOf(String(b.dia_semana || ''));
@@ -8818,12 +10147,25 @@
         const protections = type === 'turma' ? getGradeProtections(semester).filter(function (protection) {
             return String(protection.turma_id) === String(entityId);
         }) : [];
-        return { entity: entity, type: type, semester: semester, assignments: assignments, protections: protections, slots: slotMap };
+        const unavailabilities = type === 'professor'
+            ? getTeacherUnavailablePeriods(entityId, slots)
+            : [];
+        return {
+            entity: entity,
+            type: type,
+            semester: semester,
+            assignments: assignments,
+            protections: protections,
+            unavailabilities: unavailabilities,
+            slots: slotMap
+        };
     }
 
     function exportIndividualScheduleCsv() {
         const schedule = getIndividualSchedule(pdfExportType, pdfExportId);
-        const entityLabel = schedule.type === 'turma' ? 'Turma' : 'Professor';
+        const entityLabel = schedule.type === 'turma'
+            ? 'Turma'
+            : schedule.type === 'codocencia' ? 'Co-docência' : 'Professor';
         const rows = [
             ['Semestre', 'Tipo', 'Nome', 'Dia', 'Início', 'Fim', 'Disciplina / proteção / evento', 'Turma', 'Professor'],
             ...schedule.assignments.map(function (assignment) {
@@ -8837,7 +10179,20 @@
                     slot.hora_fim || assignment.hora_fim || '',
                     assignment.disciplina_nome || nameById(KEYS.disciplinas, assignment.disciplina_id, ''),
                     nameById(KEYS.turmas, assignment.turma_id, ''),
-                    nameById(KEYS.professores, assignment.professor_id, '')
+                    assignmentTeacherDisplay(assignment)
+                ];
+            }),
+            ...(schedule.unavailabilities || []).map(function (period) {
+                return [
+                    schedule.semester,
+                    'Indisponibilidade docente',
+                    schedule.entity.nome,
+                    period.dia_semana || '',
+                    period.hora_inicio || '',
+                    period.hora_fim || '',
+                    period.isPrd ? 'PRD · sem aulas' : 'Indisponível',
+                    '',
+                    schedule.entity.nome
                 ];
             }),
             ...schedule.protections.map(function (protection) {
@@ -8872,21 +10227,29 @@
 
     function individualSchedulePdfDocument(schedule) {
         const isClass = schedule.type === 'turma';
-        const title = isClass ? 'Grade de horários da turma' : 'Horários do professor';
+        const isCoTeaching = schedule.type === 'codocencia';
+        const title = isClass
+            ? 'Grade de horários da turma'
+            : isCoTeaching ? 'Grade de horários da co-docência' : 'Horários do professor';
         const lessons = schedule.assignments;
         const activeDays = DAYS.slice(5).filter(function (day) {
             return lessons.some(function (assignment) { return assignment.dia_semana === day; }) ||
-                schedule.protections.some(function (protection) { return protection.dia_semana === day; });
+                schedule.protections.some(function (protection) { return protection.dia_semana === day; }) ||
+                (schedule.unavailabilities || []).some(function (period) { return period.dia_semana === day; });
         });
         const days = WEEKDAYS.concat(activeDays);
-        const timeRanges = Array.from(new Set(lessons.map(function (assignment) {
-            const slot = schedule.slots[String(assignment.horario_id)] || {};
-            return (slot.hora_inicio || assignment.hora_inicio || '--:--') + '|' +
-                (slot.hora_fim || assignment.hora_fim || '--:--');
-        }).concat(schedule.protections.map(function (protection) {
-            const slot = schedule.slots[String(protection.horario_id)] || {};
-            return (slot.hora_inicio || '--:--') + '|' + (slot.hora_fim || '--:--');
-        })))).sort(function (a, b) { return a.localeCompare(b); });
+        const timeRanges = Array.from(new Set(
+            lessons.map(function (assignment) {
+                const slot = schedule.slots[String(assignment.horario_id)] || {};
+                return (slot.hora_inicio || assignment.hora_inicio || '--:--') + '|' +
+                    (slot.hora_fim || assignment.hora_fim || '--:--');
+            }).concat(schedule.protections.map(function (protection) {
+                const slot = schedule.slots[String(protection.horario_id)] || {};
+                return (slot.hora_inicio || '--:--') + '|' + (slot.hora_fim || '--:--');
+            })).concat((schedule.unavailabilities || []).map(function (period) {
+                return (period.hora_inicio || '--:--') + '|' + (period.hora_fim || '--:--');
+            }))
+        )).sort(function (a, b) { return a.localeCompare(b); });
         const body = [[
             { text: 'HORÁRIO', style: 'tableHeader' }
         ].concat(days.map(function (day) { return { text: day.toLocaleUpperCase('pt-BR'), style: 'tableHeader' }; }))];
@@ -8900,6 +10263,11 @@
                         (slot.hora_inicio || assignment.hora_inicio || '--:--') === times[0] &&
                         (slot.hora_fim || assignment.hora_fim || '--:--') === times[1];
                 });
+                const unavailable = (schedule.unavailabilities || []).find(function (period) {
+                    return period.dia_semana === day &&
+                        (period.hora_inicio || '--:--') === times[0] &&
+                        (period.hora_fim || '--:--') === times[1];
+                });
                 if (!atSlot.length) {
                     const protection = schedule.protections.find(function (item) {
                         const slot = schedule.slots[String(item.horario_id)] || {};
@@ -8907,7 +10275,9 @@
                             (slot.hora_inicio || '--:--') === times[0] &&
                             (slot.hora_fim || '--:--') === times[1];
                     });
-                    row.push(protection
+                    row.push(unavailable
+                        ? { text: unavailable.isPrd ? 'PRD · SEM AULAS' : 'INDISPONÍVEL', style: 'unavailableCell' }
+                        : protection
                         ? {
                             text: (protection.tipo_marcacao === 'evento'
                                 ? 'EVENTO ESCOLAR\n'
@@ -8929,17 +10299,24 @@
                     });
                     stack.push({
                         text: isClass
-                            ? nameById(KEYS.professores, assignment.professor_id, 'Professor')
+                            ? assignmentTeacherDisplay(assignment)
                             : nameById(KEYS.turmas, assignment.turma_id, 'Turma'),
                         fontSize: 7,
                         color: '#53677d',
                         margin: [0, 2, 0, 0]
                     });
+                    if (unavailable) {
+                        stack.push({
+                            text: unavailable.isPrd ? 'PRD · SEM AULAS' : 'INDISPONÍVEL',
+                            style: 'unavailableNotice',
+                            margin: [0, 4, 0, 0]
+                        });
+                    }
                 });
                 const firstAssignment = atSlot[0];
                 row.push({
                     stack: stack,
-                    fillColor: subjectColor(firstAssignment.disciplina_id),
+                    fillColor: unavailable ? '#fff0f0' : subjectColor(firstAssignment.disciplina_id),
                     margin: [5, 6, 5, 6]
                 });
             });
@@ -8953,7 +10330,14 @@
                 columns: [
                     { text: 'Semestre ' + schedule.semester, style: 'meta' },
                     {
-                        text: lessons.length + (lessons.length === 1 ? ' aula' : ' aulas') + ' · ' +
+                        text: lessons.length + (lessons.length === 1 ? ' aula' : ' aulas') +
+                            (isCoTeaching ? ' compartilhadas' : '') +
+                            (schedule.type === 'professor' && lessons.some(function (assignment) {
+                                return Boolean(getAssignmentCoTeacher(assignment));
+                            })
+                                ? ' · ' + (getTeacherLoadTotals(lessons).get(String(schedule.entity.id)) || 0) +
+                                    ' aulas consideradas na carga compartilhada'
+                                : '') + ' · ' +
                             schedule.protections.length + (schedule.protections.length === 1 ? ' horário protegido' : ' horários protegidos'),
                         style: 'meta', alignment: 'right'
                     }
@@ -9009,6 +10393,8 @@
                 tableHeader: { bold: true, fontSize: 8, color: '#23486f', fillColor: '#edf4fc', alignment: 'center' },
                 timeCell: { bold: true, fontSize: 8, color: '#42566e', alignment: 'center' },
                 protectionCell: { bold: true, fontSize: 8, color: '#8f2933', fillColor: '#fdeced', alignment: 'center', margin: [5, 6, 5, 6] },
+                unavailableCell: { bold: true, fontSize: 7, color: '#b42318', fillColor: '#fff0f0', alignment: 'center', margin: [3, 5, 3, 5] },
+                unavailableNotice: { bold: true, fontSize: 6, color: '#b42318' },
                 footer: { fontSize: 8, color: '#718096', alignment: 'right' }
             }
         };
@@ -9031,10 +10417,15 @@
     function completeSchedulePdfDocument(schedules) {
         if (!schedules.length) throw new Error('Não há registros ativos para compartilhar.');
         const isClassSchedule = schedules[0].type === 'turma';
-        const completeTitle = isClassSchedule ? 'Grade completa das turmas' : 'Horários de todos os professores';
+        const isCoTeachingSchedule = schedules[0].type === 'codocencia';
+        const completeTitle = isClassSchedule
+            ? 'Grade completa das turmas'
+            : isCoTeachingSchedule ? 'Grades de todas as co-docências' : 'Horários de todos os professores';
         const countLabel = isClassSchedule
             ? schedules.length + (schedules.length === 1 ? ' turma' : ' turmas')
-            : schedules.length + (schedules.length === 1 ? ' professor' : ' professores');
+            : isCoTeachingSchedule
+                ? schedules.length + (schedules.length === 1 ? ' co-docência' : ' co-docências')
+                : schedules.length + (schedules.length === 1 ? ' professor' : ' professores');
         const content = [
             { text: 'OWLTIME · PLANEJAMENTO ESCOLAR', style: 'eyebrow' },
             { text: completeTitle, style: 'title' },
@@ -9057,7 +10448,9 @@
                         { text: schedule.entity.periodo || 'Horário semanal', style: 'meta' },
                         {
                             text: schedule.assignments.length +
-                                (schedule.assignments.length === 1 ? ' aula na grade' : ' aulas na grade'),
+                                (schedule.type === 'codocencia'
+                                    ? schedule.assignments.length === 1 ? ' aula compartilhada' : ' aulas compartilhadas'
+                                    : schedule.assignments.length === 1 ? ' aula na grade' : ' aulas na grade'),
                             style: 'meta',
                             alignment: 'right'
                         }
@@ -9107,16 +10500,282 @@
         });
     }
 
+    function generationReportPdfDocument(report, semester) {
+        const failures = Array.isArray(report.falhas) ? report.falhas : [];
+        const classes = Array.isArray(report.turmas) ? report.turmas : [];
+        const teachers = Array.isArray(report.professores) ? report.professores : [];
+        const generatedAt = report.geradoEm ? new Date(report.geradoEm) : null;
+        const generatedAtLabel = generatedAt && !Number.isNaN(generatedAt.getTime())
+            ? generatedAt.toLocaleString('pt-BR')
+            : 'Não informado';
+        const classRows = classes.map(function (turma) {
+            const hasPendingLessons = Number(turma.pendentes || 0) > 0;
+            const cell = function (value, emphasizePending) {
+                const result = { text: String(value) };
+                if (hasPendingLessons) result.fillColor = '#fff0f0';
+                if (hasPendingLessons && emphasizePending) {
+                    result.color = '#b42318';
+                    result.bold = true;
+                }
+                return result;
+            };
+            return [
+                cell(turma.turma_nome || 'Turma'),
+                cell(turma.totalPrevistas || 0),
+                cell(turma.atendidas || 0),
+                cell(turma.pendentes || 0, true)
+            ];
+        });
+        const teacherRows = teachers.map(function (teacher) {
+            return [teacher.professor_nome || 'Professor', String(teacher.carga_alocada || 0)];
+        });
+        const failureContent = [];
+        failures.forEach(function (failure, failureIndex) {
+            const blockerRows = [];
+            (Array.isArray(failure.impedimentosDocentes) ? failure.impedimentosDocentes : [])
+                .forEach(function (blocker) {
+                    const periodsByDay = new Map();
+                    (Array.isArray(blocker.horarios) ? blocker.horarios : []).forEach(function (period) {
+                        if (!periodsByDay.has(period.dia_semana)) periodsByDay.set(period.dia_semana, []);
+                        periodsByDay.get(period.dia_semana).push(
+                            period.hora_inicio + (period.hora_fim ? '–' + period.hora_fim : '')
+                        );
+                    });
+                    Array.from(periodsByDay.entries())
+                        .sort(function (first, second) {
+                            return DAYS.indexOf(first[0]) - DAYS.indexOf(second[0]);
+                        })
+                        .forEach(function (entry) {
+                            blockerRows.push([
+                                {
+                                    stack: [
+                                        { text: blocker.professor_nome || 'Professor', bold: true },
+                                        { text: (Array.isArray(blocker.papeis) ? blocker.papeis : []).join(', '), style: 'tableMeta' }
+                                    ]
+                                },
+                                entry[0] || 'Dia não informado',
+                                { text: entry[1].sort().join('\n'), style: 'timeList' }
+                            ]);
+                        });
+                });
+            failureContent.push({
+                    table: {
+                        widths: ['*', 'auto'],
+                        body: [[
+                            {
+                                text: (failure.turma_nome || 'Turma') + ' · ' + (failure.disciplina_nome || 'Disciplina'),
+                                style: 'failureTitle',
+                                fillColor: '#fff0f0'
+                            },
+                            {
+                                text: Number(failure.pendentes || 0) +
+                                    (Number(failure.pendentes || 0) === 1 ? ' aula pendente' : ' aulas pendentes'),
+                                style: 'pendingCount',
+                                alignment: 'right',
+                                fillColor: '#fff0f0'
+                            }
+                        ]]
+                    },
+                    layout: {
+                        hLineWidth: function () { return 0; },
+                        vLineWidth: function () { return 0; },
+                        paddingLeft: function () { return 8; },
+                        paddingRight: function () { return 8; },
+                        paddingTop: function () { return 6; },
+                        paddingBottom: function () { return 6; }
+                    },
+                margin: [0, failureIndex ? 11 : 0, 0, 5]
+            });
+            failureContent.push({
+                text: failure.motivo || 'A geração não informou uma causa específica.',
+                style: 'failureReason',
+                margin: [0, 0, 0, 5]
+            });
+            if (blockerRows.length) {
+                failureContent.push({
+                    table: {
+                        headerRows: 1,
+                        widths: ['*', 'auto', '*'],
+                        body: [[
+                            { text: 'Docente e papel', style: 'tableHeader' },
+                            { text: 'Dia', style: 'tableHeader' },
+                            { text: 'Horários indisponíveis', style: 'tableHeader' }
+                        ]].concat(blockerRows)
+                    },
+                    layout: {
+                        hLineColor: function () { return '#d9e3ef'; },
+                        vLineColor: function () { return '#d9e3ef'; },
+                        fillColor: function (rowIndex) {
+                            return rowIndex === 0 ? '#eaf1fa' : rowIndex % 2 ? '#f5f8fc' : null;
+                        },
+                        paddingLeft: function () { return 7; },
+                        paddingRight: function () { return 7; },
+                        paddingTop: function () { return 5; },
+                        paddingBottom: function () { return 5; }
+                    }
+                });
+            } else {
+                const eligibleTeachers = (Array.isArray(failure.professores) ? failure.professores : [])
+                    .map(function (teacher) {
+                        return [teacher.nome, teacher.co_professor_nome
+                            ? 'co-professor: ' + teacher.co_professor_nome
+                            : ''].filter(Boolean).join(' · ');
+                    });
+                if (eligibleTeachers.length) {
+                    failureContent.push({
+                        text: 'Professores vinculados: ' + eligibleTeachers.join('; '),
+                        style: 'failureReason',
+                        margin: [0, 0, 0, 5]
+                    });
+                }
+            }
+            failureContent.push({
+                canvas: [{ type: 'line', x1: 0, y1: 0, x2: 527, y2: 0, lineWidth: 0.6, lineColor: '#d9e3ef' }],
+                margin: [0, 8, 0, 3]
+            });
+        });
+        if (!failureContent.length) {
+            failureContent.push({ text: 'Nenhuma aula ficou pendente.', style: 'successNote' });
+        }
+        const status = report.completo ? 'Completa' : 'Com pendências';
+        const metricCell = function (label, value, fillColor, valueColor) {
+            return {
+                stack: [
+                    { text: label.toUpperCase(), style: 'metricLabel' },
+                    { text: value, style: 'metricValue', color: valueColor || '#15335b' }
+                ],
+                fillColor: fillColor,
+                margin: [8, 8, 8, 8]
+            };
+        };
+        return {
+            pageSize: 'A4',
+            pageOrientation: 'portrait',
+            pageMargins: [34, 38, 34, 42],
+            content: [
+                { text: 'OWLTIME · PLANEJAMENTO ESCOLAR', style: 'eyebrow' },
+                { text: 'Relatório completo da geração da grade', style: 'title' },
+                {
+                    columns: [
+                        { text: 'Semestre ' + semester + ' · Método ' + (report.metodo || 'QDP'), style: 'meta' },
+                        { text: 'Gerado em ' + generatedAtLabel, style: 'meta', alignment: 'right' }
+                    ],
+                    margin: [0, 0, 0, 14]
+                },
+                {
+                    table: {
+                        widths: ['*', '*', '*'],
+                        body: [
+                            [
+                                metricCell('Resultado', status, report.completo ? '#eaf7ef' : '#fff4e5', report.completo ? '#237347' : '#9a5a00'),
+                                metricCell('Tempo', report.tempo || 'Não informado', '#edf4fc'),
+                                metricCell('Alocação', String(report.percentual == null ? 0 : report.percentual) + '%', '#edf4fc')
+                            ],
+                            [
+                                metricCell('Previstas', String(report.totalPrevistas || 0), '#f5f8fc'),
+                                metricCell('Preenchidas', String(report.totalAtendidas || 0), '#eaf7ef', '#237347'),
+                                metricCell('Pendentes', String(report.totalPendentes || 0), '#fff4e5', '#9a5a00')
+                            ]
+                        ]
+                    },
+                    layout: 'noBorders',
+                    margin: [0, 0, 0, 14]
+                },
+                { text: 'Turmas', style: 'sectionHeading' },
+                {
+                    table: {
+                        headerRows: 1,
+                        widths: ['*', 'auto', 'auto', 'auto'],
+                        body: [[
+                            { text: 'Turma', style: 'tableHeader' },
+                            { text: 'Previstas', style: 'tableHeader' },
+                            { text: 'Preenchidas', style: 'tableHeader' },
+                            { text: 'Pendentes', style: 'tableHeader' }
+                        ]].concat(classRows.length ? classRows : [['—', '0', '0', '0']])
+                    },
+                    layout: 'lightHorizontalLines',
+                    margin: [0, 0, 0, 14]
+                },
+                { text: 'Carga alocada por professor', style: 'sectionHeading' },
+                {
+                    table: {
+                        headerRows: 1,
+                        widths: ['*', 'auto'],
+                        body: [[
+                            { text: 'Professor', style: 'tableHeader' },
+                            { text: 'Aulas', style: 'tableHeader' }
+                        ]].concat(teacherRows.length ? teacherRows : [['—', '0']])
+                    },
+                    layout: 'lightHorizontalLines',
+                    margin: [0, 0, 0, 14]
+                },
+                { text: 'Aulas pendentes e diagnóstico', style: 'sectionHeading' },
+                ...failureContent
+            ],
+            defaultStyle: { font: 'Roboto', fontSize: 9, color: '#172b4d' },
+            styles: {
+                eyebrow: { fontSize: 8, bold: true, color: '#3478b8', characterSpacing: 1 },
+                title: { fontSize: 20, bold: true, color: '#15335b', margin: [0, 4, 0, 8] },
+                meta: { fontSize: 8, color: '#64748b' },
+                sectionHeading: { fontSize: 12, bold: true, color: '#15335b', margin: [0, 8, 0, 6] },
+                tableHeader: { bold: true, fontSize: 8, color: '#23486f', fillColor: '#edf4fc' },
+                tableMeta: { fontSize: 7, color: '#64748b', margin: [0, 2, 0, 0] },
+                timeList: { fontSize: 8, color: '#334155', lineHeight: 1.25 },
+                metricLabel: { fontSize: 7, bold: true, color: '#64748b', characterSpacing: 0.4 },
+                metricValue: { fontSize: 11, bold: true, margin: [0, 4, 0, 0] },
+                failureTitle: { fontSize: 10, bold: true, color: '#15335b' },
+                pendingCount: { fontSize: 8, bold: true, color: '#b42318' },
+                failureReason: { fontSize: 8, color: '#64748b' },
+                successNote: { fontSize: 9, color: '#237347', margin: [0, 0, 0, 10] }
+            },
+            footer: function (currentPage, pageCount) {
+                return {
+                    text: 'Owltime · Relatório da geração · ' + currentPage + ' / ' + pageCount,
+                    alignment: 'right',
+                    margin: [0, 12, 34, 0],
+                    fontSize: 7,
+                    color: '#718096'
+                };
+            }
+        };
+    }
+
+    async function downloadGenerationReportPdf() {
+        const semester = getSemester();
+        const report = readSimulation(semester).lastGenerationReport;
+        if (!report) throw new Error('Ainda não há uma geração para incluir no relatório.');
+        const blob = await createPdfBlob(generationReportPdfDocument(report, semester));
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'owltime_relatorio_completo_geracao_' + semester.replace('/', '-') + '.pdf';
+        link.click();
+        window.setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+        notify('PDF completo da geração baixado.', 'success');
+    }
+
     function declarationDateValue(date) {
         return date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' +
             String(date.getDate()).padStart(2, '0');
     }
 
-    function getCurrentGradeAssignments(assignments, semester) {
+    function getCurrentGradeAssignments(assignments, semester, referenceDate) {
         const substitutions = readRecords(KEYS.substituicoes).filter(function (record) {
             return String(record.semestre_letivo || '') === semester;
         });
-        return getDeclarationAssignments(assignments, semester, substitutions, declarationDateValue(new Date()));
+        const linkedAssignments = (assignments || []).map(function (assignment) {
+            const coTeacher = getAssignmentCoTeacher(assignment);
+            if (coTeacher) {
+                return Object.assign({}, assignment, {
+                    co_professor_id: Number(coTeacher.id),
+                    co_professor_nome: coTeacher.nome
+                });
+            }
+            return assignment;
+        });
+        return getDeclarationAssignments(
+            linkedAssignments, semester, substitutions, referenceDate || declarationDateValue(new Date())
+        );
     }
 
     function getDeclarationAssignments(assignments, semester, substitutions, referenceDate) {
@@ -9153,26 +10812,60 @@
 
     function buildTeacherDeclarationData(assignments) {
         const teachers = new Map(activeRecords(KEYS.professores, ['ativo']).map(function (teacher) {
-            return [String(teacher.id), { teacher: teacher, lessons: new Map() }];
+            return [String(teacher.id), { teacher: teacher, lessons: new Map(), sharedPartners: new Set() }];
         }));
+        const groups = new Map();
         assignments.forEach(function (assignment) {
-            const teacherId = String(assignment.professor_id || '');
-            if (!teacherId) throw new Error('Há uma aula sem professor atribuído. Corrija a grade antes de gerar a declaração.');
-            if (!teachers.has(teacherId)) {
-                const teacher = findById(KEYS.professores, teacherId) || {
-                    id: teacherId,
-                    nome: assignment.professor_nome || 'Professor removido',
-                    carga_horaria_semanal: null
+            if (!assignment.professor_id) throw new Error('Há uma aula sem professor atribuído. Corrija a grade antes de gerar a declaração.');
+            const key = [assignment.turma_id, assignment.disciplina_id].map(String).join('|');
+            if (!groups.has(key)) groups.set(key, []);
+            groups.get(key).push(assignment);
+        });
+        groups.forEach(function (groupAssignments) {
+            const classId = String(groupAssignments[0].turma_id || '');
+            const disciplineId = String(groupAssignments[0].disciplina_id || '');
+            const teacherLoads = getTeacherLoadTotals(groupAssignments);
+            const teacherIds = new Set(groupAssignments.reduce(function (ids, assignment) {
+                return ids.concat(assignmentTeacherIds(assignment));
+            }, []));
+            teacherIds.forEach(function (teacherId) {
+                const sample = groupAssignments.find(function (assignment) {
+                    return assignmentTeacherIds(assignment).includes(teacherId);
+                });
+                if (!teachers.has(teacherId)) {
+                    const teacher = findById(KEYS.professores, teacherId) || {
+                        id: teacherId,
+                        nome: teacherId === String(sample.co_professor_id)
+                            ? sample.co_professor_nome || 'Professor removido'
+                            : sample.professor_nome || 'Professor removido',
+                        carga_horaria_semanal: null
+                    };
+                    teachers.set(teacherId, { teacher: teacher, lessons: new Map(), sharedPartners: new Set() });
+                }
+                const entry = teachers.get(teacherId);
+                const key = classId + '|' + disciplineId;
+                const row = entry.lessons.get(key) || {
+                    turma_id: classId,
+                    disciplina_id: disciplineId,
+                    aulas: 0,
+                    compartilhada: false
                 };
-                teachers.set(teacherId, { teacher: teacher, lessons: new Map() });
-            }
-            const entry = teachers.get(teacherId);
-            const classId = String(assignment.turma_id || '');
-            const disciplineId = String(assignment.disciplina_id || '');
-            const key = classId + '|' + disciplineId;
-            const row = entry.lessons.get(key) || { turma_id: classId, disciplina_id: disciplineId, aulas: 0 };
-            row.aulas += 1;
-            entry.lessons.set(key, row);
+                row.aulas += teacherLoads.get(teacherId) || 0;
+                row.compartilhada = row.compartilhada || groupAssignments.some(function (assignment) {
+                    return Boolean(getAssignmentCoTeacher(assignment)) &&
+                        assignmentTeacherIds(assignment).includes(teacherId);
+                });
+                entry.lessons.set(key, row);
+                groupAssignments.forEach(function (assignment) {
+                    const coTeacher = getAssignmentCoTeacher(assignment);
+                    if (!coTeacher) return;
+                    if (String(assignment.professor_id) === teacherId) {
+                        entry.sharedPartners.add(String(coTeacher.id));
+                    } else if (String(coTeacher.id) === teacherId) {
+                        entry.sharedPartners.add(String(assignment.professor_id));
+                    }
+                });
+            });
         });
         return Array.from(teachers.values()).map(function (entry) {
             const teacher = entry.teacher;
@@ -9182,7 +10875,8 @@
                     turma: turma ? turma.nome : 'Turma removida',
                     curso: turma ? (turma.curso_nome || nameById(KEYS.cursos, turma.curso_id, '—')) : '—',
                     disciplina: nameById(KEYS.disciplinas, row.disciplina_id, 'Disciplina removida'),
-                    aulas: row.aulas
+                    aulas: row.aulas,
+                    compartilhada: row.compartilhada
                 };
             }).sort(function (a, b) {
                 return a.curso.localeCompare(b.curso, 'pt-BR') ||
@@ -9198,6 +10892,10 @@
                 teacher: teacher,
                 lessons: lessons,
                 total: total,
+                compartilhada: entry.sharedPartners.size > 0,
+                sharedPartners: Array.from(entry.sharedPartners).map(function (id) {
+                    return nameById(KEYS.professores, id, 'Professor removido');
+                }),
                 declared: Number.isFinite(declared) ? declared : null,
                 difference: Number.isFinite(declared) ? total - declared : null
             };
@@ -9218,7 +10916,7 @@
                 margin: [0, 0, 0, 10]
             },
             {
-                text: 'Relatório de conferência das aulas semanais atribuídas por professor, conforme a grade registrada para o semestre. Os totais consideram as substituições vigentes na data de emissão.',
+                text: 'Relatório de conferência das aulas semanais atribuídas por professor, conforme a grade registrada para o semestre. Nas aulas de co-docência, a carga é dividida igualmente entre os docentes; se o total for ímpar, a aula excedente fica com o primeiro professor. Os totais também consideram as substituições vigentes na data de emissão.',
                 style: 'intro',
                 margin: [0, 0, 0, 14]
             }
@@ -9230,8 +10928,13 @@
                     widths: ['*', 'auto'],
                     body: [[
                         {
-                            text: (teacher.nome || 'Professor') + ' - ' + item.total + ' ' +
-                                (item.total === 1 ? 'Aula' : 'Aulas'),
+                            text: [
+                                { text: (teacher.nome || 'Professor') + ' - ' + item.total + ' ' +
+                                    (item.total === 1 ? 'Aula' : 'Aulas') },
+                                item.compartilhada
+                                    ? { text: '  · Co-docência', style: 'sharedTeacherLabel' }
+                                    : { text: '' }
+                            ],
                             style: 'teacherName'
                         },
                         { text: teacher.matricula ? 'Matrícula: ' + teacher.matricula : 'Matrícula não informada', style: 'meta', alignment: 'right' }
@@ -9240,7 +10943,9 @@
                 layout: 'noBorders',
                 margin: [0, 6, 0, 4]
             });
-            const teacherMeta = [teacher.titulacao, teacher.email].filter(Boolean).join(' · ');
+            const teacherMeta = [teacher.titulacao, teacher.email,
+                item.compartilhada ? 'Co-docência com: ' + item.sharedPartners.join(', ') : ''
+            ].filter(Boolean).join(' · ');
             if (teacherMeta) content.push({ text: teacherMeta, style: 'meta', margin: [0, 0, 0, 5] });
             content.push({
                 table: {
@@ -9252,7 +10957,14 @@
                         { text: 'Disciplina', style: 'tableHeader' },
                         { text: 'Aulas/semana', style: 'tableHeader' }
                     ]].concat(item.lessons.length ? item.lessons.map(function (row) {
-                        return [row.turma, row.curso, row.disciplina, { text: String(row.aulas), alignment: 'center' }];
+                        return [
+                            row.turma,
+                            row.curso,
+                            row.compartilhada
+                                ? { text: [{ text: row.disciplina }, { text: ' · Co-docência', style: 'sharedTeacherLabel' }] }
+                                : row.disciplina,
+                            { text: String(row.aulas), alignment: 'center' }
+                        ];
                     }) : [[{ text: 'Nenhuma aula atribuída na data de emissão.', colSpan: 4, color: '#64748b', italics: true, alignment: 'center' }, {}, {}, {}]])
                 },
                 layout: {
@@ -9485,6 +11197,7 @@
                 meta: { fontSize: 8, color: '#617286' },
                 intro: { fontSize: 8.5, color: '#42556b', alignment: 'justify', lineHeight: 1.2 },
                 teacherName: { fontSize: 10, bold: true, color: '#1d4e89' },
+                sharedTeacherLabel: { fontSize: 7, bold: true, color: '#b42318', fillColor: '#fef0ef' },
                 tableHeader: { bold: true, fontSize: 7.5, color: '#23486f', fillColor: '#eaf1f8', alignment: 'center' },
                 comparisonCorrect: { bold: true, color: '#176b42', fillColor: '#e8f5ed', fontSize: 8.5, margin: [6, 5, 6, 5] },
                 comparisonMismatch: { bold: true, color: '#a33131', fillColor: '#fdecec', fontSize: 8.5, margin: [6, 5, 6, 5] },
@@ -9512,13 +11225,12 @@
     }
 
     async function downloadTeacherDeclaration() {
-        const institution = String(document.getElementById('declaration-institution').value || '').trim();
+        const institution = String(localStorage.getItem(DECLARATION_INSTITUTION_KEY) || '').trim();
         if (!institution) throw new Error('Informe o nome da instituição antes de gerar a declaração.');
         const semester = getSemester();
         const generatedAt = new Date();
         const state = readSimulation(semester);
         if (!state.assignments.length) throw new Error('Não há aulas na grade deste semestre para declarar.');
-        localStorage.setItem(DECLARATION_INSTITUTION_KEY, institution);
         const substitutions = readRecords(KEYS.substituicoes).filter(function (record) {
             return String(record.semestre_letivo || '') === semester;
         });
@@ -9542,13 +11254,22 @@
 
     async function getCompleteSchedulePdfBlob() {
         const type = pdfExportType;
+        const semester = getSemester();
+        const state = readSimulation(semester);
+        const effectiveAssignments = getCurrentGradeAssignments(state.assignments || [], semester);
         const entities = type === 'turma'
             ? activeRecords(KEYS.turmas, ['ativa', 'ativo'])
-            : activeRecords(KEYS.professores, ['ativo']).sort(compareScheduleEntityNames);
+            : type === 'professor'
+                ? activeRecords(KEYS.professores, ['ativo']).sort(compareScheduleEntityNames)
+                : getCoTeachingPairs(effectiveAssignments).map(function (pair) {
+                    return { id: pair.value, nome: pair.label };
+                });
         if (!entities.length) {
             throw new Error(type === 'turma'
                 ? 'Não há turmas ativas para compartilhar.'
-                : 'Não há professores ativos para compartilhar.');
+                : type === 'professor'
+                    ? 'Não há professores ativos para compartilhar.'
+                    : 'Não há co-docências com aulas alocadas para compartilhar.');
         }
         const schedules = entities.map(function (entity) {
             return getIndividualSchedule(type, entity.id);
@@ -9578,7 +11299,11 @@
         const schedule = getIndividualSchedule(pdfExportType, pdfExportId);
         const blob = await getIndividualSchedulePdfBlob(schedule);
         const file = new File([blob], individualSchedulePdfFilename(schedule), { type: 'application/pdf' });
-        const heading = (schedule.type === 'turma' ? 'Grade da turma ' : 'Horários de ') + schedule.entity.nome;
+        const heading = schedule.type === 'turma'
+            ? 'Grade da turma ' + schedule.entity.nome
+            : schedule.type === 'codocencia'
+                ? 'Grade de co-docência ' + schedule.entity.nome
+                : 'Horários de ' + schedule.entity.nome;
         if (typeof navigator.share === 'function' && typeof navigator.canShare === 'function' &&
             navigator.canShare({ files: [file] })) {
             await navigator.share({
@@ -9601,18 +11326,25 @@
     async function shareCompleteSchedulePdf() {
         const blob = await getCompleteSchedulePdfBlob();
         const type = pdfExportType;
-        const scopeName = type === 'turma' ? 'todas_as_turmas' : 'todos_os_professores';
+        const scopeName = type === 'turma'
+            ? 'todas_as_turmas'
+            : type === 'professor' ? 'todos_os_professores' : 'todas_as_codocencias';
         const file = new File([blob], 'owltime_grade_' + scopeName + '_' + getSemester().replace('/', '-') + '.pdf', {
             type: 'application/pdf'
         });
-        const title = (type === 'turma' ? 'Grade completa das turmas' : 'Horários de todos os professores') + ' · ' + getSemester();
+        const title = (type === 'turma'
+            ? 'Grade completa das turmas'
+            : type === 'professor' ? 'Horários de todos os professores' : 'Grades de todas as co-docências') +
+            ' · ' + getSemester();
         if (typeof navigator.share === 'function' && typeof navigator.canShare === 'function' &&
             navigator.canShare({ files: [file] })) {
             await navigator.share({
                 title: title,
                 text: type === 'turma'
                     ? 'Segue a grade completa de horários das turmas para o semestre ' + getSemester() + '.'
-                    : 'Segue a grade completa de horários de todos os professores para o semestre ' + getSemester() + '.',
+                    : type === 'professor'
+                        ? 'Segue a grade completa de horários de todos os professores para o semestre ' + getSemester() + '.'
+                        : 'Seguem as grades de co-docência para o semestre ' + getSemester() + '.',
                 files: [file]
             });
             notify('PDF com a grade completa compartilhado.', 'success');
@@ -9629,7 +11361,11 @@
 
     function shareIndividualSchedule() {
         const schedule = getIndividualSchedule(pdfExportType, pdfExportId);
-        const heading = (schedule.type === 'turma' ? 'Grade da turma ' : 'Horários de ') + schedule.entity.nome;
+        const heading = schedule.type === 'turma'
+            ? 'Grade da turma ' + schedule.entity.nome
+            : schedule.type === 'codocencia'
+                ? 'Grade de co-docência ' + schedule.entity.nome
+                : 'Horários de ' + schedule.entity.nome;
         const lines = schedule.assignments.map(function (assignment) {
             const slot = schedule.slots[String(assignment.horario_id)] || {};
             return (assignment.dia_semana || 'Dia não informado') + ' · ' +
@@ -9637,7 +11373,7 @@
                 (slot.hora_fim || assignment.hora_fim || '--:--') + ' · ' +
                 (assignment.disciplina_nome || nameById(KEYS.disciplinas, assignment.disciplina_id, 'Disciplina')) +
                 (schedule.type === 'turma'
-                    ? ' · ' + nameById(KEYS.professores, assignment.professor_id, 'Professor')
+                    ? ' · ' + assignmentTeacherDisplay(assignment)
                     : ' · ' + nameById(KEYS.turmas, assignment.turma_id, 'Turma'));
         });
         const text = heading + '\nSemestre ' + schedule.semester + '\n\n' +
@@ -9656,11 +11392,20 @@
         const type = protectedOnly ? 'turma' : pdfExportType;
         const entityId = pdfExportId;
         const allEntities = entityId === 'todas';
-        const collection = type === 'turma' ? KEYS.turmas : KEYS.professores;
-        const entity = allEntities ? null : findById(collection, entityId);
-        if (!allEntities && !entity) throw new Error('Selecione uma turma ou professor válido para gerar o PDF.');
         const semester = getSemester();
         const state = readSimulation(semester);
+        const effectiveAssignments = getCurrentGradeAssignments(state.assignments || [], semester);
+        const coTeachingPairs = type === 'codocencia' ? getCoTeachingPairs(effectiveAssignments) : [];
+        const selectedPair = coTeachingPairs.find(function (pair) {
+            return pair.value === String(entityId);
+        });
+        const collection = type === 'turma' ? KEYS.turmas : KEYS.professores;
+        const entity = allEntities
+            ? null
+            : type === 'codocencia'
+                ? selectedPair ? { id: selectedPair.value, nome: selectedPair.label } : null
+                : findById(collection, entityId);
+        if (!allEntities && !entity) throw new Error('Selecione uma turma, professor ou co-docência válida para gerar o PDF.');
         const slots = getGradeScheduleSlots(state);
         const protections = protectedOnly
             ? getGradeProtections(semester).filter(function (protection) {
@@ -9670,7 +11415,11 @@
         const entities = allEntities
             ? (type === 'turma'
                 ? activeRecords(KEYS.turmas, ['ativa', 'ativo'])
-                : activeRecords(KEYS.professores, ['ativo']).sort(compareScheduleEntityNames))
+                : type === 'professor'
+                    ? activeRecords(KEYS.professores, ['ativo']).sort(compareScheduleEntityNames)
+                    : coTeachingPairs.map(function (pair) {
+                        return { id: pair.value, nome: pair.label };
+                    }))
             : [entity];
         const exportEntities = protectedOnly
             ? entities.filter(function (item) {
@@ -9683,18 +11432,22 @@
             if (protectedOnly) throw new Error('Não há turmas com horários protegidos para incluir no PDF.');
             throw new Error(type === 'turma'
                 ? 'Não há turmas ativas para incluir no PDF.'
-                : 'Não há professores ativos para incluir no PDF.');
+                : type === 'professor'
+                    ? 'Não há professores ativos para incluir no PDF.'
+                    : 'Não há co-docências com aulas alocadas para incluir no PDF.');
         }
-        const effectiveAssignments = getCurrentGradeAssignments(state.assignments || [], semester);
         const sections = exportEntities.map(function (item) {
             const assignments = protectedOnly ? [] : effectiveAssignments.filter(function (assignment) {
-                return type === 'turma'
-                    ? String(assignment.turma_id) === String(item.id)
-                    : String(assignment.professor_id) === String(item.id);
+                if (type === 'turma') return String(assignment.turma_id) === String(item.id);
+                if (type === 'codocencia') return assignmentCoTeachingKey(assignment) === String(item.id);
+                return assignmentTeacherIds(assignment).includes(String(item.id));
             });
             const classProtections = type === 'turma'
                 ? protections.filter(function (protection) { return String(protection.turma_id) === String(item.id); })
                 : [];
+            const teacherAvailability = type === 'professor'
+                ? renderTeacherAvailabilitySummary([item.id], slots)
+                : '';
             const grid = protectedOnly && !classProtections.length
                 ? '<div class="empty-state">Nenhum horário protegido cadastrado para esta turma neste semestre.</div>'
                 : renderWeeklyGrid(
@@ -9703,17 +11456,27 @@
                 );
             const sectionTitle = type === 'turma' ? item.nome : item.nome;
             return '<section class="pdf-schedule-section"><h2>' + h(sectionTitle) + '</h2>' + grid +
+                teacherAvailability +
                 '<footer class="pdf-footer">' + (protectedOnly
                     ? classProtections.length + (classProtections.length === 1 ? ' horário protegido' : ' horários protegidos')
-                    : assignments.length + ' aula(s) na grade') + '</footer></section>';
+                    : assignments.length + (type === 'codocencia' ? ' aula(s) compartilhada(s)' : ' aula(s) na grade') +
+                        (type === 'professor' && assignments.some(function (assignment) {
+                            return Boolean(getAssignmentCoTeacher(assignment));
+                        })
+                            ? ' · ' + (getTeacherLoadTotals(assignments).get(String(item.id)) || 0) + ' na carga compartilhada'
+                            : '')) + '</footer></section>';
         }).join('');
         const heading = protectedOnly
             ? (allEntities ? 'Horários protegidos das turmas' : 'Horários protegidos da turma')
             : type === 'turma'
                 ? (allEntities ? 'Grades semanais das turmas' : 'Grade semanal da turma')
-                : (allEntities ? 'Horários de todos os professores' : 'Horários do professor');
+                : type === 'professor'
+                    ? (allEntities ? 'Horários de todos os professores' : 'Horários do professor')
+                    : (allEntities ? 'Grades de todas as co-docências' : 'Grade semanal da co-docência');
         const titleName = allEntities
-            ? (protectedOnly ? 'Turmas com horários protegidos' : type === 'turma' ? 'Todas as turmas' : 'Todos os professores')
+            ? (protectedOnly
+                ? 'Turmas com horários protegidos'
+                : type === 'turma' ? 'Todas as turmas' : type === 'professor' ? 'Todos os professores' : 'Todas as co-docências')
             : entity.nome;
         const printWindow = window.open('', '_blank');
         if (!printWindow) throw new Error('O navegador bloqueou a janela do PDF. Permita pop-ups para este site e tente novamente.');
@@ -9728,6 +11491,7 @@
             '.pdf-header{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:3px solid #1d4e89;padding-bottom:14px;margin-bottom:20px}' +
             '.pdf-brand{font-size:12px;font-weight:700;letter-spacing:.12em;color:#1d4e89;text-transform:uppercase}.pdf-header h1{margin:8px 0 4px;font-size:25px}' +
             '.pdf-header p{margin:0;color:#64748b}.pdf-meta{text-align:right;color:#64748b;font-size:12px;line-height:1.7}.pdf-schedule-section{break-after:page;page-break-after:always}.pdf-schedule-section:last-child{break-after:auto;page-break-after:auto}.pdf-schedule-section h2{margin:0 0 12px;color:#23486f;font-size:20px}.empty-state{padding:24px;color:#64748b;text-align:center}' +
+            '.teacher-availability-summary{margin:12px 0;padding:10px 12px;border:1px solid #f0d7a8;border-left:4px solid #d59a32;border-radius:6px;color:#624e1e;background:#fffaf0}.teacher-availability-summary h3{margin:0 0 7px;font-size:13px}.teacher-availability-list{display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:0;list-style:none}.teacher-availability-item{min-width:220px;padding:7px 9px;border:1px solid #efe5ce;border-radius:5px;background:#fff;font-size:11px}.teacher-availability-item>strong{display:block;margin-bottom:3px;color:#243b53}.teacher-availability-item ul{margin:0;padding-left:16px;color:#8b3b32}' +
             '.table-responsive{width:100%}.grade-table{width:100%;border-collapse:collapse;table-layout:fixed}.grade-table th,.grade-table td{border:1px solid #cbd5e1;padding:8px;text-align:center;vertical-align:middle}' +
             '.grade-table thead th{background:#edf4fc;color:#23486f;font-size:11px;text-transform:uppercase}.grade-table tbody th{width:70px;background:#f7f9fc;font-size:12px;white-space:nowrap}' +
             '.grade-table td{height:76px}.grade-cell-entries{display:grid;gap:4px}.grade-entry{display:block;width:100%;padding:8px;border:0;border-radius:6px;color:#20436b;background:var(--grade-subject-color,#eaf3fc);font-size:12px;line-height:1.35;text-align:left;break-inside:avoid}.grade-protection-entry{display:grid;gap:3px;padding:8px;border:1px solid #e6a3a8;border-left:4px solid #c74750;border-radius:6px;color:#8f2933;background:#fdeced;font-size:12px;line-height:1.35}.grade-protection-entry small{color:#a34a52;font-size:10px}' +
@@ -9766,6 +11530,9 @@
         const button = event.target.closest('[data-action]');
         if (!button) return;
         const action = button.dataset.action;
+        if (button.closest('.page-action-wheel-item') && pageActionWheelDialog && pageActionWheelDialog.open) {
+            pageActionWheelDialog.close();
+        }
         try {
             if (action === 'dismiss-notification') {
                 window.clearTimeout(alertTimer);
@@ -9808,6 +11575,11 @@
             } else if (action === 'close-global-search') {
                 const dialog = document.getElementById('global-search-dialog');
                 if (dialog && dialog.open) dialog.close();
+            } else if (action === 'open-page-action-wheel') {
+                if (!pageActionWheelDialog) throw new Error('O menu de ações da página não está disponível.');
+                if (!pageActionWheelDialog.open) pageActionWheelDialog.showModal();
+            } else if (action === 'close-page-action-wheel') {
+                if (pageActionWheelDialog && pageActionWheelDialog.open) pageActionWheelDialog.close();
             } else if (action === 'open-global-search-result') {
                 openGlobalSearchResult(button);
             } else if (action === 'open-ninho-guide') {
@@ -9855,6 +11627,16 @@
                 if (dialog && dialog.open) dialog.close();
             } else if (action === 'open-entity-schedule') {
                 openEntitySchedule(button.dataset.entityType, button.dataset.entityId);
+            } else if (action === 'toggle-record-form') {
+                const formState = button.dataset.formState;
+                const content = document.getElementById(button.dataset.formTarget || '');
+                if (!formState || !content) throw new Error('Não foi possível localizar o formulário de cadastro.');
+                const expanded = content.hidden;
+                collapsedRecordForms[formState] = !expanded;
+                content.hidden = !expanded;
+                button.setAttribute('aria-expanded', String(expanded));
+                button.innerHTML = '<i class="bi ' + (expanded ? 'bi-dash-lg' : 'bi-plus-lg') +
+                    ' me-1" aria-hidden="true"></i>' + (expanded ? 'Recolher formulário' : 'Expandir formulário');
             } else if (action === 'toggle-data-section') {
                 const section = button.dataset.section;
                 if (!section) throw new Error('Não foi possível identificar a seção de dados.');
@@ -9863,6 +11645,20 @@
             } else if (action === 'toggle-grade-schedule') {
                 gradeScheduleCollapsed = !gradeScheduleCollapsed;
                 render();
+            } else if (action === 'open-grade-class-focus') {
+                openGradeClassFocus();
+            } else if (action === 'close-grade-class-focus') {
+                const dialog = document.getElementById('grade-class-focus-dialog');
+                if (dialog && dialog.open) dialog.close();
+            } else if (action === 'open-school-day-summary') {
+                openSchoolDaySummary();
+            } else if (action === 'previous-school-day') {
+                shiftSchoolDaySummaryDate(-1);
+            } else if (action === 'next-school-day') {
+                shiftSchoolDaySummaryDate(1);
+            } else if (action === 'close-school-day-summary') {
+                const dialog = document.getElementById('school-day-summary-dialog');
+                if (dialog && dialog.open) dialog.close();
             } else if (action === 'toggle-teacher-workload') {
                 workloadPanelCollapsed = !workloadPanelCollapsed;
                 render();
@@ -9872,6 +11668,9 @@
                 render();
             } else if (action === 'toggle-report-teacher-ranking') {
                 reportTeacherRankingCollapsed = !reportTeacherRankingCollapsed;
+                render();
+            } else if (action === 'toggle-report-workload-distribution') {
+                reportWorkloadDistributionCollapsed = !reportWorkloadDistributionCollapsed;
                 render();
             } else if (action === 'open-sort-dialog') {
                 const dialog = document.getElementById('sort-apply-dialog');
@@ -10064,6 +11863,8 @@
                 gradeCourseFilter = '';
                 gradeDisciplineFilter = '';
                 gradeTeacherFilter = '';
+                gradeTeacherCompareFilter = '';
+                gradeCoTeachingFilter = '';
                 gradeProtectionFilter = '';
                 gradeCompletionFilter = '';
                 gradeScheduleCollapsed = false;
@@ -10174,6 +11975,8 @@
                 gradeTurmaFilter = '';
                 gradeDisciplineFilter = '';
                 gradeTeacherFilter = '';
+                gradeTeacherCompareFilter = '';
+                gradeCoTeachingFilter = '';
                 gradeProtectionFilter = '';
                 gradeCompletionFilter = '';
                 if (isLaboratoryRoute()) {
@@ -10187,6 +11990,11 @@
                 exportJson('owltime_grade_' + getSemester().replace('/', '-') + '.json', readSimulation(getSemester()));
             } else if (action === 'print-module-pdf') {
                 printModulePdf(button.dataset.printScope || 'page', button.dataset.printTitle || '');
+            } else if (action === 'download-generation-report-pdf') {
+                downloadGenerationReportPdf().catch(function (error) {
+                    console.error('Falha ao gerar PDF completo da geração:', error);
+                    notify(error.message || 'Não foi possível gerar o PDF da geração.', 'danger');
+                });
             } else if (action === 'print') window.print();
             else if (action === 'apply-report-filters') {
                 reportSearchQuery = document.getElementById('report-search').value.trim();
@@ -10322,7 +12130,10 @@
     }
 
     function handleChange(event) {
-        if (event.target.matches('[data-action="select-visible-records"]')) {
+        if (event.target.matches('#school-day-summary-teacher-filter')) {
+            schoolDaySummaryTeacherId = String(event.target.value || '');
+            renderSchoolDaySummary();
+        } else if (event.target.matches('[data-action="select-visible-records"]')) {
             const scope = event.target.dataset.bulkScope;
             const checkboxes = Array.from(document.querySelectorAll('[data-record-select][data-bulk-scope="' + scope + '"]'))
                 .filter(function (checkbox) { return !checkbox.closest('[hidden]'); });
@@ -10330,6 +12141,17 @@
             updateBulkDeleteToolbar(scope);
         } else if (event.target.matches('[data-record-select]')) {
             updateBulkDeleteToolbar(event.target.dataset.bulkScope);
+        } else if (event.target.dataset.setting === 'declaration-institution') {
+            const institution = String(event.target.value || '').trim();
+            try {
+                if (institution) localStorage.setItem(DECLARATION_INSTITUTION_KEY, institution);
+                else localStorage.removeItem(DECLARATION_INSTITUTION_KEY);
+                event.target.value = institution;
+                notify(institution ? 'Nome da instituição salvo.' : 'Nome da instituição removido.', 'success');
+            } catch (error) {
+                console.error('Falha ao salvar o nome da instituição:', error);
+                notify(error.message || 'Não foi possível salvar o nome da instituição.', 'danger');
+            }
         } else if (event.target.dataset.setting === 'theme') {
             const color = String(event.target.value || '').toUpperCase();
             if (!/^#[0-9A-F]{6}$/.test(color)) {
@@ -10456,7 +12278,7 @@
             if (isXlsx) reader.readAsArrayBuffer(file);
             else reader.readAsText(file, 'UTF-8');
         } else if (event.target.id === 'pdf-export-type') {
-            pdfExportType = ['professor', 'protegidos'].includes(event.target.value) ? event.target.value : 'turma';
+            pdfExportType = ['professor', 'codocencia', 'protegidos'].includes(event.target.value) ? event.target.value : 'turma';
             pdfExportId = '';
             render();
         } else if (event.target.id === 'pdf-export-entity') {
@@ -10475,12 +12297,20 @@
         } else if (event.target.id === 'grade-teacher-filter') {
             gradeTeacherFilter = event.target.value;
             render();
+        } else if (event.target.id === 'grade-teacher-compare-filter') {
+            gradeTeacherCompareFilter = event.target.value;
+            render();
+        } else if (event.target.id === 'grade-codocencia-filter') {
+            gradeCoTeachingFilter = event.target.value;
+            render();
         } else if (event.target.id === 'grade-protection-filter') {
             gradeProtectionFilter = event.target.value;
             render();
         } else if (event.target.id === 'grade-completion-filter') {
             gradeCompletionFilter = event.target.value;
             render();
+        } else if (event.target.id === 'grade-class-focus-select') {
+            updateGradeClassFocus(Number(event.target.value));
         } else if (event.target.id === 'workload-teacher-filter') {
             workloadTeacherFilter = event.target.value;
             render();
@@ -10699,6 +12529,9 @@
     }
 
     const backToTopButton = document.getElementById('back-to-top');
+    const backToBottomButton = document.getElementById('back-to-bottom');
+    const pageActionWheelDialog = document.getElementById('page-action-wheel');
+    const gradeClassFocusDialog = document.getElementById('grade-class-focus-dialog');
     const mainSidebar = document.getElementById('main-sidebar');
     if (mainSidebar) {
         mainSidebar.addEventListener('pointerleave', function () {
@@ -10706,8 +12539,13 @@
         });
     }
 
-    function updateBackToTopVisibility() {
+    function updateScrollButtonVisibility() {
+        const pageHeight = Math.max(document.documentElement.scrollHeight, document.body.scrollHeight);
+        const scrollLimit = Math.max(0, pageHeight - window.innerHeight);
         if (backToTopButton) backToTopButton.hidden = window.scrollY < 320;
+        if (backToBottomButton) {
+            backToBottomButton.hidden = scrollLimit < 320 || scrollLimit - window.scrollY < 320;
+        }
     }
 
     function showPointerClickRipple(event) {
@@ -10731,14 +12569,31 @@
                 window.matchMedia('(prefers-reduced-motion: reduce)').matches;
             window.scrollTo({ top: 0, behavior: prefersReducedMotion ? 'auto' : 'smooth' });
         });
-        window.addEventListener('scroll', updateBackToTopVisibility, { passive: true });
-        window.addEventListener('resize', updateBackToTopVisibility);
-        updateBackToTopVisibility();
     }
+    if (backToBottomButton) {
+        backToBottomButton.addEventListener('click', function () {
+            const prefersReducedMotion = window.matchMedia &&
+                window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+            window.scrollTo({
+                top: Math.max(document.documentElement.scrollHeight, document.body.scrollHeight),
+                behavior: prefersReducedMotion ? 'auto' : 'smooth'
+            });
+        });
+    }
+    window.addEventListener('scroll', updateScrollButtonVisibility, { passive: true });
+    window.addEventListener('resize', updateScrollButtonVisibility);
+    window.addEventListener('hashchange', updateScrollButtonVisibility);
+    window.addEventListener('toggle', updateScrollButtonVisibility, true);
+    updateScrollButtonVisibility();
     const globalSearchDialog = document.getElementById('global-search-dialog');
     if (globalSearchDialog) {
         globalSearchDialog.addEventListener('click', function (event) {
             if (event.target === globalSearchDialog) globalSearchDialog.close();
+        });
+    }
+    if (pageActionWheelDialog) {
+        pageActionWheelDialog.addEventListener('click', function (event) {
+            if (event.target === pageActionWheelDialog) pageActionWheelDialog.close();
         });
     }
     const notesDialog = document.getElementById('notes-dialog');
@@ -10759,6 +12614,16 @@
         if (dialog) {
             event.preventDefault();
             dialog.close();
+            return;
+        }
+        if (gradeClassFocusDialog && gradeClassFocusDialog.open) {
+            event.preventDefault();
+            gradeClassFocusDialog.close();
+            return;
+        }
+        if (pageActionWheelDialog && pageActionWheelDialog.open) {
+            event.preventDefault();
+            pageActionWheelDialog.close();
         }
     });
     document.addEventListener('submit', handleSubmit);
