@@ -25,6 +25,7 @@ class QDPEngine {
     this.maxAulasDia = config.maxAulasDia || 6;
     this.maxCargaProfessor = config.maxCargaProfessor || 40;
     this.logs = [];
+    this._coTeacherLinkCache = new Map();
 
     this.permitirTresAulasNoDia = true;
 
@@ -248,7 +249,7 @@ class QDPEngine {
     }
     if (primarioId) {
       return (
-        this.professores.find((p) => Number(p.id) === Number(primarioId)) ||
+        professoresElegiveis.find((professor) => Number(professor.id) === Number(primarioId)) ||
         null
       );
     }
@@ -380,6 +381,46 @@ class QDPEngine {
     return prof ? prof.nome : "Professor #" + profId;
   }
 
+  _getVinculoProfessor(turmaId, disciplinaId, professorId) {
+    const key = [turmaId, disciplinaId, professorId].map(String).join("|");
+    if (this._coTeacherLinkCache.has(key)) {
+      return this._coTeacherLinkCache.get(key);
+    }
+    const link = this._professoresElegiveisParaTurma(
+      this.vinculos[String(disciplinaId)] || [],
+      turmaId,
+    ).find((professor) => Number(professor.id) === Number(professorId)) || null;
+    this._coTeacherLinkCache.set(key, link);
+    return link;
+  }
+
+  _getAssignmentCoTeacher(assignment) {
+    if (assignment.co_professor_id) {
+      return {
+        id: Number(assignment.co_professor_id),
+        nome: assignment.co_professor_nome || this._getProfessorNome(assignment.co_professor_id),
+      };
+    }
+    const link = this._getVinculoProfessor(
+      assignment.turma_id,
+      assignment.disciplina_id,
+      assignment.professor_id,
+    );
+    return link && link.co_professor_id
+      ? {
+          id: Number(link.co_professor_id),
+          nome: link.co_professor_nome || this._getProfessorNome(link.co_professor_id),
+        }
+      : null;
+  }
+
+  _getAssignmentTeacherIds(assignment) {
+    const coTeacher = this._getAssignmentCoTeacher(assignment);
+    return coTeacher
+      ? [Number(assignment.professor_id), coTeacher.id]
+      : [Number(assignment.professor_id)];
+  }
+
   _ordenarHorarios() {
     return [...this.horarios].sort((a, b) => {
       const diaA = this.dias.indexOf(a.dia_semana);
@@ -392,8 +433,37 @@ class QDPEngine {
   }
 
   _getCargaProfessor(assignments, professorId) {
-    return assignments.filter(
-      (a) => Number(a.professor_id) === Number(professorId),
+    let total = 0;
+    const sharedGroups = new Map();
+    assignments.forEach((assignment) => {
+      const primaryId = Number(assignment.professor_id);
+      const coTeacher = this._getAssignmentCoTeacher(assignment);
+      if (!coTeacher) {
+        if (primaryId === Number(professorId)) total += 1;
+        return;
+      }
+      const key = [
+        assignment.turma_id,
+        assignment.disciplina_id,
+        primaryId,
+        coTeacher.id,
+      ].join("|");
+      sharedGroups.set(key, (sharedGroups.get(key) || 0) + 1);
+    });
+    sharedGroups.forEach((count, key) => {
+      const ids = key.split("|");
+      const primaryId = Number(ids[2]);
+      const coTeacherId = Number(ids[3]);
+      if (Number(professorId) === primaryId) total += Math.ceil(count / 2);
+      else if (Number(professorId) === coTeacherId) total += Math.floor(count / 2);
+    });
+    return total;
+  }
+
+  _getCargaProfessorDia(assignments, professorId, day) {
+    return assignments.filter((assignment) =>
+      assignment.dia_semana === day &&
+      this._getAssignmentTeacherIds(assignment).includes(Number(professorId)),
     ).length;
   }
 
@@ -488,7 +558,11 @@ class QDPEngine {
 ) {
     const professoresDaDisciplina = this.vinculos[String(disciplinaId)] || [];
     const elegiveis = this._professoresElegiveisParaTurma(professoresDaDisciplina, turmaId);
-    if (professoresDaDisciplina.length && !elegiveis.some((professor) => Number(professor.id) === Number(professorId))) return false;
+    const vinculo = elegiveis.find((professor) => Number(professor.id) === Number(professorId));
+    if (professoresDaDisciplina.length && !vinculo) return false;
+    const coTeacherId = vinculo && vinculo.co_professor_id
+      ? Number(vinculo.co_professor_id)
+      : null;
 
     // Verifica se o horário é permitido para a turma
     if (!this._horarioPermitidoTurma(turmaId, horarioId, dia)) return false;
@@ -502,11 +576,23 @@ class QDPEngine {
     // ==========================================
     if (!ignorarDisponibilidade) {
         if (!this._professorDisponivel(professorId, dia, horarioId)) return false;
+        if (coTeacherId && !this._professorDisponivel(coTeacherId, dia, horarioId)) return false;
     }
 
     // Verifica carga máxima do professor
-    const cargaAtual = this._getCargaProfessor(assignments, professorId);
-    if (cargaAtual >= this.maxCargaProfessor) return false;
+    const cargaAssignments = assignments.filter((assignment) => assignment.id !== ignoreId);
+    if (coTeacherId) {
+      const cargaProjetada = cargaAssignments.concat([{
+        turma_id: Number(turmaId),
+        disciplina_id: Number(disciplinaId),
+        professor_id: Number(professorId),
+        co_professor_id: coTeacherId,
+      }]);
+      if (this._getCargaProfessor(cargaProjetada, professorId) > this.maxCargaProfessor ||
+          this._getCargaProfessor(cargaProjetada, coTeacherId) > this.maxCargaProfessor) return false;
+    } else if (this._getCargaProfessor(cargaAssignments, professorId) >= this.maxCargaProfessor) {
+      return false;
+    }
 
     // Verifica se a turma já tem aula neste horário
     if (
@@ -520,11 +606,13 @@ class QDPEngine {
     )
         return false;
 
-    // Verifica se o professor já tem aula neste horário
+    // Verifica se qualquer professor da dupla já tem aula neste horário
     if (
         assignments.some(
             (a) =>
-                Number(a.professor_id) === Number(professorId) &&
+                this._getAssignmentTeacherIds(a).some((id) =>
+                  id === Number(professorId) || (coTeacherId && id === coTeacherId),
+                ) &&
                 a.dia_semana === dia &&
                 Number(a.horario_id) === Number(horarioId) &&
                 a.id !== ignoreId,
@@ -555,14 +643,18 @@ class QDPEngine {
     if (aulasDisciplinaDia >= maxPermitido) return false;
 
     // Verifica limite de aulas do professor no dia
-    const aulasProfessorDia = assignments.filter(
-        (a) =>
-            Number(a.professor_id) === Number(professorId) &&
-            a.dia_semana === dia &&
-            a.id !== ignoreId,
-    ).length;
+    const aulasProfessorDia = this._getCargaProfessorDia(
+        assignments.filter((assignment) => assignment.id !== ignoreId),
+        professorId,
+        dia,
+    );
     if (aulasProfessorDia >= this._limiteProfessorDia(professorId))
         return false;
+    if (coTeacherId && this._getCargaProfessorDia(
+      assignments.filter((assignment) => assignment.id !== ignoreId),
+      coTeacherId,
+      dia,
+    ) >= this._limiteProfessorDia(coTeacherId)) return false;
 
     return true;
 }
@@ -2385,8 +2477,18 @@ class QDPEngine {
       const professorId = Number(a.professor_id);
       const horarioId = Number(a.horario_id);
       const dia = String(a.dia_semana || "");
+      const link = this._getVinculoProfessor(turmaId, a.disciplina_id, professorId);
+      if (link && link.co_professor_id) {
+        a.co_professor_id = Number(link.co_professor_id);
+        a.co_professor_nome = link.co_professor_nome || this._getProfessorNome(link.co_professor_id);
+      }
 
       if (!this._horarioPermitidoTurma(turmaId, horarioId, dia)) {
+        removidas++;
+        continue;
+      }
+      const teacherIds = this._getAssignmentTeacherIds(a);
+      if (a.co_professor_id && teacherIds.some((teacherId) => !this._professorDisponivel(teacherId, dia, horarioId))) {
         removidas++;
         continue;
       }
@@ -2397,22 +2499,27 @@ class QDPEngine {
         continue;
       }
 
-      const profSlotKey = `${professorId}|${dia}|${horarioId}`;
-      if (slotProfessor.has(profSlotKey)) {
+      const profSlotKeys = teacherIds.map((teacherId) => `${teacherId}|${dia}|${horarioId}`);
+      if (profSlotKeys.some((key) => slotProfessor.has(key))) {
         removidas++;
         continue;
       }
 
-      if (!profDia[professorId]) profDia[professorId] = {};
-      const atualNoDia = Number(profDia[professorId][dia] || 0);
-      if (atualNoDia >= this._limiteProfessorDia(professorId)) {
+      if (teacherIds.some((teacherId) => {
+        if (!profDia[teacherId]) profDia[teacherId] = {};
+        return Number(profDia[teacherId][dia] || 0) >= this._limiteProfessorDia(teacherId) ||
+          (a.co_professor_id &&
+            this._getCargaProfessor(resultado.concat([a]), teacherId) > this.maxCargaProfessor);
+      })) {
         removidas++;
         continue;
       }
 
-      profDia[professorId][dia] = atualNoDia + 1;
+      teacherIds.forEach((teacherId) => {
+        profDia[teacherId][dia] = Number(profDia[teacherId][dia] || 0) + 1;
+      });
       slotTurma.add(turmaSlotKey);
-      slotProfessor.add(profSlotKey);
+      profSlotKeys.forEach((key) => slotProfessor.add(key));
       resultado.push(a);
     }
 
@@ -2544,7 +2651,86 @@ class QDPEngine {
     );
   }
 
-  _motivoPendencia(demanda, assignments) {
+  _diagnosticarIndisponibilidades(demanda, assignments) {
+    if (demanda.prioridadePendente) return [];
+    const elegiveis = demanda.professoresElegiveis ||
+      this._professoresElegiveisParaTurma(
+        this.vinculos[String(demanda.disciplinaId)] || [],
+        demanda.turmaId,
+      );
+    const bloqueios = new Map();
+
+    elegiveis.forEach((professor) => {
+      const horariosCompativeis = this.horarios.filter((horario) =>
+        this._podeAlocarComProfessor(
+          assignments,
+          demanda.turmaId,
+          demanda.disciplinaId,
+          professor.id,
+          horario.dia_semana,
+          horario.id,
+          null,
+          true,
+          true,
+          true,
+        ),
+      );
+      const participantes = [
+        {
+          id: Number(professor.id),
+          nome: professor.nome || this._getProfessorNome(professor.id),
+          papel: "professor vinculado",
+        },
+      ];
+      if (professor.co_professor_id) {
+        participantes.push({
+          id: Number(professor.co_professor_id),
+          nome: professor.co_professor_nome ||
+            this._getProfessorNome(professor.co_professor_id),
+          papel: "co-professor",
+        });
+      }
+
+      horariosCompativeis.forEach((horario) => {
+        participantes.forEach((participante) => {
+          if (this._professorDisponivel(
+            participante.id,
+            horario.dia_semana,
+            horario.id,
+          )) return;
+
+          let bloqueio = bloqueios.get(participante.id);
+          if (!bloqueio) {
+            bloqueio = {
+              professor_id: participante.id,
+              professor_nome: participante.nome,
+              papeis: [],
+              horarios: [],
+            };
+            bloqueios.set(participante.id, bloqueio);
+          }
+          if (!bloqueio.papeis.includes(participante.papel)) {
+            bloqueio.papeis.push(participante.papel);
+          }
+          if (!bloqueio.horarios.some((item) =>
+            item.dia_semana === horario.dia_semana &&
+            Number(item.horario_id) === Number(horario.id)
+          )) {
+            bloqueio.horarios.push({
+              dia_semana: horario.dia_semana,
+              horario_id: Number(horario.id),
+              hora_inicio: horario.hora_inicio || "",
+              hora_fim: horario.hora_fim || "",
+            });
+          }
+        });
+      });
+    });
+
+    return Array.from(bloqueios.values());
+  }
+
+  _motivoPendencia(demanda, assignments, impedimentosDocentes) {
     if (demanda.prioridadePendente) {
       return "Não foi possível alocar a dupla consecutiva obrigatória da prioridade; revise horários, disponibilidade e restrições.";
     }
@@ -2554,6 +2740,13 @@ class QDPEngine {
     const elegiveis = demanda.professoresElegiveis || this._professoresElegiveisParaTurma(vinculados, demanda.turmaId);
     if (!elegiveis.length) {
       return "Os vínculos da disciplina estão restritos a grupos que não incluem esta turma.";
+    }
+
+    const bloqueios = Array.isArray(impedimentosDocentes)
+      ? impedimentosDocentes
+      : this._diagnosticarIndisponibilidades(demanda, assignments);
+    if (bloqueios.length) {
+      return "Indisponibilidade docente bloqueia horários compatíveis; revise os professores e períodos apontados no diagnóstico.";
     }
 
     const disponiveis = demanda.professoresDisponiveis || demanda.professores || [];
@@ -2623,6 +2816,7 @@ class QDPEngine {
         ).length;
         const pendentes = Math.max(0, d.qtd - alocadas);
         if (pendentes > 0) {
+          const impedimentosDocentes = this._diagnosticarIndisponibilidades(d, assignments);
           falhas.push({
             turma_id: turma.id,
             turma_nome: turma.nome,
@@ -2631,10 +2825,13 @@ class QDPEngine {
             previstas: d.qtd,
             atendidas: alocadas,
             pendentes: pendentes,
-            motivo: this._motivoPendencia(d, assignments),
+            motivo: this._motivoPendencia(d, assignments, impedimentosDocentes),
+            impedimentosDocentes: impedimentosDocentes,
             professores: (d.professoresElegiveis || []).map((professor) => ({
               id: Number(professor.id),
               nome: professor.nome || this._getProfessorNome(professor.id),
+              co_professor_id: professor.co_professor_id ? Number(professor.co_professor_id) : null,
+              co_professor_nome: professor.co_professor_nome || "",
             })),
           });
         }
@@ -2659,14 +2856,12 @@ class QDPEngine {
     });
 
     this.professores.forEach((prof) => {
-      const profAtribuicoes = assignments.filter(
-        (a) => a.professor_id === prof.id,
-      );
+      const cargaAlocada = this._getCargaProfessor(assignments, prof.id);
       relatorio.professores.push({
         professor_id: prof.id,
         professor_nome: prof.nome,
-        carga_alocada: profAtribuicoes.length,
-        carga_total: profAtribuicoes.length,
+        carga_alocada: cargaAlocada,
+        carga_total: cargaAlocada,
       });
     });
 

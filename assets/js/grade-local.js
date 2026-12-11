@@ -37,17 +37,28 @@
         const porProfessor = {};
         const porTurma = {};
         const porDisciplina = {};
+        const sharedGroups = new Map();
 
         (assignments || []).forEach(item => {
             const professorId = String(item.professor_id || '');
+            const coProfessorId = String(item.co_professor_id || '');
             const turmaId = String(item.turma_id || '');
             const disciplinaId = String(item.disciplina_id || '');
 
             if (professorId) {
                 if (!porProfessor[professorId]) {
-                    porProfessor[professorId] = { id: professorId, nome: professorMap[professorId]?.nome || 'Professor', total: 0 };
+                    porProfessor[professorId] = { id: professorId, nome: professorMap[professorId]?.nome || 'Professor', total: 0, compartilhada: false };
                 }
-                porProfessor[professorId].total += 1;
+                if (coProfessorId) {
+                    if (!porProfessor[coProfessorId]) {
+                        porProfessor[coProfessorId] = { id: coProfessorId, nome: professorMap[coProfessorId]?.nome || item.co_professor_nome || 'Professor', total: 0, compartilhada: true };
+                    }
+                    porProfessor[professorId].compartilhada = true;
+                    const key = [turmaId, disciplinaId, professorId, coProfessorId].join('|');
+                    sharedGroups.set(key, (sharedGroups.get(key) || 0) + 1);
+                } else {
+                    porProfessor[professorId].total += 1;
+                }
             }
 
             if (turmaId) {
@@ -63,6 +74,11 @@
                 }
                 porDisciplina[disciplinaId].total += 1;
             }
+        });
+        sharedGroups.forEach((count, key) => {
+            const parts = key.split('|');
+            porProfessor[parts[2]].total += Math.ceil(count / 2);
+            porProfessor[parts[3]].total += Math.floor(count / 2);
         });
 
         return {
