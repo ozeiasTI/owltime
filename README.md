@@ -7,6 +7,8 @@
 
 O Owltime ajuda escolas a organizar cadastros, planejar horários e acompanhar aulas em uma grade oficial.
 
+**Versão atual: 2.5** — inclui notificações gerenciadas por automações visuais para identificar ocorrências na grade.
+
 ## Recursos
 
 - Cadastro de cursos, disciplinas, professores e turmas
@@ -16,6 +18,8 @@ O Owltime ajuda escolas a organizar cadastros, planejar horários e acompanhar a
 - Resumo diário somente para consulta, com navegação entre dias, filtro por professor e localização estimada pela Grade
 - Gráficos contextuais nos módulos de cadastros, distribuição diária da carga docente em Relatórios e destaque para dias acima do limite
 - Relatórios, exportações e backups, com declaração docente emitida pela Grade oficial
+- Tutoriais organizados por módulo, com bloco de acesso rápido para os vídeos da versão 2.0
+- Notificações com construtor visual em blocos conectados e simulação guiada de montagem, disciplinas identificadas pelo curso, operadores E/OU entre ocorrências, filtros de curso, co-docência, dia e horário, negação genérica de uma ocorrência, limites mínimos/máximos e frequência configurável de pop-ups (ao detectar, ao abrir a Grade ou em todas as telas); ocorrências atuais aparecem na Grade oficial com regra, gravidade, contexto e contador no cabeçalho
 - Nome da instituição configurável para uso nas declarações docentes
 - Formulários de cadastro recolhidos por padrão para economizar espaço
 - Roda flutuante com ações da página, ajuda, PDF, grade, busca da Owlly e bloco de notas

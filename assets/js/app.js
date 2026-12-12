@@ -26,7 +26,8 @@
     const PRE_GENERATION_INJECTION_ORIGIN = 'pre-geracao-manual';
     const SUBJECT_COLORS = ['#dceeff', '#fce4ec', '#e4f4e8', '#fff0d6', '#ece5ff', '#dff5f3', '#f7e8d8', '#e7eafc', '#f3e5f5', '#e8f0df', '#ffe8dc', '#dcecf2'];
     const DECLARATION_INSTITUTION_KEY = 'owltime_declaracao_instituicao_v1';
-    const APP_VERSION = '2.0';
+    const NOTIFICATIONS_STORAGE_KEY = 'owltime_notificacoes_v1';
+    const APP_VERSION = '2.5';
     const THEME_PREFERENCE_KEY = 'owltime_cor_sistema_v1';
     const MENU_PREFERENCE_KEY = 'owltime_menu_modo_v1';
     const DENSITY_PREFERENCE_KEY = 'owltime_densidade_interface_v1';
@@ -98,6 +99,7 @@
             title: 'Módulo 1 - Cadastros Básicos',
             description: 'Nesse video falamos sobre as configurações básicas do sistema, bem como os cadastros de: Cursos, Disciplinas, Professores, Turmas, Grupos e Horários.',
             categoria: 'Módulo 1 - Básico',
+            versao: '2.0',
             link: 'https://youtu.be/lkWfofRqxLc',
             destaque: true
         },
@@ -105,6 +107,7 @@
             title: 'Módulo 2 - Cadastros Intermediários',
             description: 'Nesse vídeo cadastramos  as demandas de disciplinas para as turmas, bem como realizamos os vinculos de professores com as disciplinas com o semestre, fizemos esse vínculo observando os grupos de turmas.',
             categoria: 'Módulo 2 - Intermediário',
+            versao: '2.0',
             link: 'https://youtu.be/jGHLaqUMdUM',
             destaque: true
         },
@@ -112,6 +115,7 @@
             title: 'Módulo 3 - Cadastros Avançados',
             description: 'Nesse vídeo cadastramos  os PRD e as Indisponibilidades dos professores, bem como as peculiaridades da instiuição.',
             categoria: 'Módulo 3 - Avançado',
+            versao: '2.0',
             link: 'https://youtu.be/FB07Dj899GU',
             destaque: true
         },
@@ -119,6 +123,7 @@
             title: 'Módulo 4 - Parametrização',
             description: 'Nesse Vídeo cadastramos os eventos instituicionais e o sort.',
             categoria: 'Módulo 4 - Parametrização',
+            versao: '2.0',
             link: 'https://youtu.be/Y1jnTGlIM-Y',
             destaque: true
         },
@@ -126,6 +131,7 @@
             title: 'Módulo 5 - Grade Oficial',
             description: 'Nesse Vídeo geramos a Grade Oficial.',
             categoria: 'Módulo 5 - Grade Oficial',
+            versao: '2.0',
             link: 'https://youtu.be/HXNjKR8Jw5g',
             destaque: true
         }
@@ -259,6 +265,13 @@
     let gradeFilterFabPosition = null;
     let gradeFilterFabDragMoved = false;
     let gradeScheduleCollapsed = false;
+    let gradeNotificationsCollapsed = false;
+    let notificationEditingId = '';
+    let notificationDemoStep = 0;
+    let lastScreenNotificationFingerprint = '';
+    let lastRenderedRoute = '';
+    let draggedNotificationBlock = null;
+    let draggedNotificationPalettePiece = null;
     let workloadPanelCollapsed = false;
     let gradeLegendCollapsed = true;
     let manualLegendCollapsed = true;
@@ -354,9 +367,11 @@
         return '';
     }
 
-    function notify(message, type) {
+    function notify(message, type, showOwlly) {
         const notificationType = ['success', 'warning', 'danger', 'info'].includes(type) ? type : 'info';
         alertBox.className = 'app-notification app-notification-' + notificationType;
+        const owlly = alertBox.querySelector('.app-notification-mascot');
+        if (owlly) owlly.hidden = showOwlly !== true;
         document.getElementById('app-alert-message').textContent = message;
         window.clearTimeout(alertTimer);
         alertTimer = window.setTimeout(function () {
@@ -1305,6 +1320,13 @@
                 if ((action.matches('button, a')) && !actions.includes(action)) actions.push(action);
             });
         });
+        const persistentActions = actions.filter(function (action) {
+            return action.dataset.keepPageAction === 'true';
+        });
+        persistentActions.forEach(function (action) {
+            actions.splice(actions.indexOf(action), 1);
+            action.remove();
+        });
 
         const hasHelp = actions.some(function (action) {
             return action.dataset.action === 'open-module-help';
@@ -1364,6 +1386,15 @@
         view.querySelectorAll('.page-heading-actions, .grade-primary-actions').forEach(function (container) {
             container.remove();
         });
+        if (persistentActions.length) {
+            const heading = view.querySelector('.page-heading');
+            if (heading) {
+                const container = document.createElement('div');
+                container.className = 'page-heading-actions page-heading-actions-persistent';
+                persistentActions.forEach(function (action) { container.appendChild(action); });
+                heading.appendChild(container);
+            }
+        }
         view.querySelectorAll('.grade-action-section').forEach(function (section) {
             section.remove();
         });
@@ -6218,6 +6249,7 @@
             });
         });
         const title = editable ? 'Laboratório' : 'Grade oficial';
+        const gradeNotificationAlerts = editable ? '' : renderNotificationAlerts(assignments, semester, state.specialSlots);
         const description = editable
             ? 'Ambiente de teste isolado da Grade oficial. Experimente mover, editar, adicionar ou remover aulas; nada é aplicado antes da confirmação.'
             : 'Prepare a grade com eventos, peculiaridades e aulas injetadas manualmente; depois aplique os sorts e gere o restante com o QDP.';
@@ -6226,6 +6258,7 @@
             '<h2 id="laboratory-guide-title" class="h6 mb-2"><i class="bi bi-info-circle me-1" aria-hidden="true"></i>Como usar o Laboratório</h2>' +
             '<ul class="mb-0">' +
             '<li><strong>Aulas:</strong> clique em uma aula para editar disciplina, professor, dia ou horário; use os controles da grade para adicionar ou remover aulas.</li>' +
+            '<li><strong>Horário do professor:</strong> pressione a tecla Tab para abrir o pop-up de consulta; também é possível abrir pelo menu de ações da página, na opção <strong>Horário</strong>.</li>' +
             '<li><strong>Horários especiais:</strong> no painel abaixo, cadastre dias e períodos exclusivos para turmas específicas, como aulas aos sábados. Eles permanecem separados dos horários gerais e são levados à Grade oficial ao aplicar o Laboratório.</li>' +
             '<li><strong>Disciplinas e demandas:</strong> ajuste o catálogo em <a href="#/disciplinas">Disciplinas</a>, as aulas semanais em <a href="#/demandas">Demandas das turmas</a> e os professores habilitados em <a href="#/vinculos">Vínculos</a>. Essas informações orientam a geração; alterações na demanda não mudam automaticamente as aulas já existentes.</li>' +
             '<li><strong>Eventos e peculiaridades:</strong> cadastre as definições em <a href="#/eventos">Eventos</a> ou <a href="#/peculiaridades">Peculiaridades</a>. Na Grade oficial, clique com o botão direito no período para abrir diretamente o formulário de marcação. O evento reserva o horário para as turmas do mesmo turno; a peculiaridade protege somente a turma escolhida. Faça essas marcações antes de gerar a grade.</li>' +
@@ -6265,6 +6298,7 @@
                 semesterControls + pdfExportControls + '</div></section>') + '</div></div>' +
             (editable ? renderLaboratorySpecialSchedule(state, turmas) : '') +
             (!editable ? renderGradeGenerationSummary(state.lastGenerationReport) : '') +
+            gradeNotificationAlerts +
             gradeFeatureCard + gradeAvailabilitySummary + gradeFilterResetFab +
             '<div class="card mb-3"><div class="card-body grade-filter-grid">' + courseFilter + turmaFilter + disciplineFilter + teacherFilter + teacherCompareFilter + coTeachingFilter +
             protectionFilter + completionFilter + legend + '</div></div>' +
@@ -8844,6 +8878,1965 @@
         return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
     }
 
+    function notificationStorageKey(semester) {
+        return NOTIFICATIONS_STORAGE_KEY + '_' + String(semester || getSemester()).replace('/', '_');
+    }
+
+    function readNotificationRules(semester) {
+        const key = notificationStorageKey(semester);
+        const raw = localStorage.getItem(key);
+        if (raw === null) return [];
+        let rules;
+        try {
+            rules = JSON.parse(raw);
+        } catch (error) {
+            throw new Error('As regras de notificações deste semestre não contêm JSON válido.');
+        }
+        if (!Array.isArray(rules)) throw new Error('As regras de notificações salvas não têm o formato esperado.');
+        return rules;
+    }
+
+    function notificationPeriod(assignment, slotsById) {
+        const slot = slotsById.get(String(assignment.horario_id)) || {};
+        const start = String(slot.hora_inicio || assignment.hora_inicio || '');
+        if (!/^\d{2}:\d{2}$/.test(start)) return '';
+        const hour = Number(start.slice(0, 2));
+        if (hour < 12) return 'Manhã';
+        if (hour < 18) return 'Tarde';
+        return 'Noite';
+    }
+
+    function notificationWeekdayLabel(day) {
+        const labels = {
+            Segunda: 'segunda-feira',
+            Terça: 'terça-feira',
+            Quarta: 'quarta-feira',
+            Quinta: 'quinta-feira',
+            Sexta: 'sexta-feira',
+            Sábado: 'sábado',
+            Domingo: 'domingo'
+        };
+        return labels[String(day)] || String(day || '');
+    }
+
+    function notificationMessage(rule, values) {
+        const fallback = rule.type === 'teacher-shifts'
+            ? 'Atenção: {professor} está com aulas em {turnos} no mesmo dia ({dia}).'
+            : rule.type === 'teacher-class'
+                ? 'Aula encontrada para {professor} em {dia}: {horario} · {turma}.'
+            : rule.type === 'teacher-daily-count'
+                ? 'Atenção: {professor} tem {quantidade} aulas no mesmo dia ({dia}).'
+            : rule.type === 'teacher-overlap'
+                ? 'Atenção: {professor} tem {quantidade} aulas em conflito em {horario} ({dia}).'
+            : rule.type === 'daily-count'
+                ? 'Atenção: {turma} tem {quantidade} aulas no mesmo dia ({dia}).'
+            : rule.type === 'discipline-gap'
+                ? 'Atenção: {disciplina} aparece mais de uma vez em {turma} no mesmo dia ({dia}), com um intervalo entre as aulas: {horario}.'
+            : 'Atenção: {turma} tem {aulas} aulas consecutivas ({dia}).';
+        return String(rule.message || fallback).replace(/\{(professor|disciplina|turma|dia|turnos|aulas|horario|quantidade)\}/g, function (match, key) {
+            return values[key] || '';
+        });
+    }
+
+    const NOTIFICATION_OCCURRENCE_BLOCKS = {
+        'occurrence-consecutive': {
+            type: 'consecutive', label: 'Aulas consecutivas', icon: 'bi-view-stacked',
+            help: 'Detecta aulas em sequência na turma.'
+        },
+        'occurrence-teacher-shifts': {
+            type: 'teacher-shifts', label: 'Professor em vários turnos', icon: 'bi-sun',
+            help: 'Os turnos marcados definem o limite; sem filtro, considera dois ou mais.'
+        },
+        'occurrence-daily-count': {
+            type: 'daily-count', label: 'Muitas aulas no dia', icon: 'bi-calendar2-week',
+            help: 'Conta aulas correspondentes na turma por dia.'
+        },
+        'occurrence-teacher-daily-count': {
+            type: 'teacher-daily-count', label: 'Carga diária do professor', icon: 'bi-person-lines-fill',
+            help: 'Conta as aulas do docente em cada dia.'
+        },
+        'occurrence-teacher-overlap': {
+            type: 'teacher-overlap', label: 'Professor em aulas simultâneas', icon: 'bi-intersect',
+            help: 'Detecta o docente em turmas diferentes no mesmo horário.'
+        },
+        'occurrence-teacher-class': {
+            type: 'teacher-class', label: 'Professor tem aula', icon: 'bi-calendar2-check',
+            help: 'Encontra aulas do docente conforme os filtros escolhidos.'
+        },
+        'occurrence-discipline-gap': {
+            type: 'discipline-gap', label: 'Disciplina repetida com intervalo', icon: 'bi-signpost-split',
+            help: 'Encontra aulas da mesma disciplina, na mesma turma e no mesmo dia, separadas por pelo menos um período.'
+        }
+    };
+
+    function notificationOccurrenceTypesFromBlocks(blocks) {
+        return (Array.isArray(blocks) ? blocks : []).filter(function (block, index, list) {
+            return Object.prototype.hasOwnProperty.call(NOTIFICATION_OCCURRENCE_BLOCKS, block) &&
+                list.indexOf(block) === index;
+        }).map(function (block) {
+            return NOTIFICATION_OCCURRENCE_BLOCKS[block].type;
+        });
+    }
+
+    function notificationRuleOccurrenceTypes(rule) {
+        if (Array.isArray(rule.occurrences)) {
+            const allowed = Object.keys(NOTIFICATION_OCCURRENCE_BLOCKS).map(function (block) {
+                return NOTIFICATION_OCCURRENCE_BLOCKS[block].type;
+            });
+            const occurrences = rule.occurrences.filter(function (type, index, list) {
+                return allowed.includes(type) && list.indexOf(type) === index;
+            });
+            if (occurrences.length) return occurrences;
+        }
+        const fromBlocks = notificationOccurrenceTypesFromBlocks(rule.blocks);
+        if (fromBlocks.length) return fromBlocks;
+        return ['teacher-shifts', 'consecutive', 'daily-count', 'teacher-daily-count', 'teacher-overlap', 'teacher-class'].includes(rule.type)
+            ? [rule.type]
+            : ['consecutive'];
+    }
+
+    function notificationRuleLogicOperators(rule, occurrenceCount) {
+        const operators = Array.isArray(rule.logicOperators) ? rule.logicOperators : [];
+        return Array.from({ length: Math.max(0, occurrenceCount - 1) }, function (_, index) {
+            return operators[index] === 'and' ? 'and' : 'or';
+        });
+    }
+
+    function notificationHasBlock(rule, type) {
+        if (Array.isArray(rule.blocks)) {
+            if (rule.blocks.includes(type)) return true;
+            if (['filter-day', 'filter-start', 'filter-end', 'filter-period', 'filter-co-teaching'].includes(type)) {
+                return rule.blocks.includes('schedule');
+            }
+            if (type === 'schedule') {
+                return ['filter-day', 'filter-start', 'filter-end', 'filter-period', 'filter-co-teaching'].some(function (filter) {
+                    return rule.blocks.includes(filter);
+                });
+            }
+            return false;
+        }
+        if (type === 'teacher') return Boolean(rule.professorId);
+        if (type === 'course') return Boolean(rule.cursoId);
+        if (type === 'class') return Boolean(rule.turmaId);
+        if (type === 'discipline') return Boolean(rule.disciplinaId);
+        if (type === 'schedule' || type === 'filter-day') {
+            return Boolean(rule.dayOfWeek || (Array.isArray(rule.daysOfWeek) && rule.daysOfWeek.length));
+        }
+        if (type === 'filter-start') return Boolean(rule.startAt);
+        if (type === 'filter-end') return Boolean(rule.endAt);
+        if (type === 'filter-period') return Boolean(rule.periods && rule.periods.length);
+        if (type === 'filter-co-teaching') return Boolean(rule.coTeachingMode);
+        if (type === 'repeat' || type === 'frequency') return Boolean(rule.frequencyMode || rule.repeatMode);
+        return true;
+    }
+
+    function notificationIsNegated(rule) {
+        return Array.isArray(rule.blocks) && rule.blocks.includes('not');
+    }
+
+    function notificationFrequencyMode(rule) {
+        if (['on-detection', 'grade-entry', 'every-screen'].includes(rule.frequencyMode)) {
+            return rule.frequencyMode;
+        }
+        return rule.repeatMode === 'every-entry' ? 'grade-entry' : 'on-detection';
+    }
+
+    function notificationScheduleMatches(rule, assignment, slotsById) {
+        const filterDay = notificationHasBlock(rule, 'filter-day');
+        const filterStart = notificationHasBlock(rule, 'filter-start');
+        const filterEnd = notificationHasBlock(rule, 'filter-end');
+        const filterPeriod = notificationHasBlock(rule, 'filter-period');
+        const filterCoTeaching = notificationHasBlock(rule, 'filter-co-teaching');
+        const observedDays = Array.isArray(rule.daysOfWeek) && rule.daysOfWeek.length
+            ? rule.daysOfWeek
+            : (rule.dayOfWeek ? [rule.dayOfWeek] : []);
+        if (filterDay && observedDays.length && !observedDays.includes(String(assignment.dia_semana || ''))) return false;
+        const slot = slotsById.get(String(assignment.horario_id)) || {};
+        const start = String(slot.hora_inicio || assignment.hora_inicio || '');
+        if (filterStart && rule.startAt && (!start || start < rule.startAt)) return false;
+        if (filterEnd && rule.endAt && (!start || start > rule.endAt)) return false;
+        const periods = Array.isArray(rule.periods) ? rule.periods : [];
+        if (filterPeriod && periods.length && !periods.includes(notificationPeriod(assignment, slotsById))) return false;
+        if (filterCoTeaching && rule.coTeachingMode) {
+            const coTeaching = assignmentTeacherIds(assignment).length > 1;
+            if (rule.coTeachingMode === 'with' && !coTeaching) return false;
+            if (rule.coTeachingMode === 'without' && coTeaching) return false;
+        }
+        return true;
+    }
+
+    function notificationAssignmentMatchesCourse(rule, assignment, classesById, coursesById) {
+        const courseId = notificationHasBlock(rule, 'course') ? String(rule.cursoId || '') : '';
+        if (!courseId) return true;
+        const course = coursesById.get(courseId);
+        if (!course) return false;
+        const turma = classesById.get(String(assignment.turma_id || ''));
+        const assignedCourseId = (turma && turma.curso_id) || assignment.curso_id || '';
+        if (assignedCourseId) return String(assignedCourseId) === courseId;
+        const assignedCourseName = (turma && turma.curso_nome) || assignment.curso_nome || '';
+        return Boolean(assignedCourseName) &&
+            normalizeCatalogValue(assignedCourseName) === normalizeCatalogValue(course.nome);
+    }
+
+    function notificationCountMatches(rule, count, fallbackMinimum) {
+        const minimum = Number(rule.minimum || fallbackMinimum || 1);
+        const maximum = rule.maximum === '' || rule.maximum == null ? Infinity : Number(rule.maximum);
+        return count >= minimum && count <= maximum;
+    }
+
+    function notificationOccurrenceCountMatches(rule, count, fallbackMinimum) {
+        const withinRange = notificationCountMatches(rule, count, fallbackMinimum);
+        return notificationIsNegated(rule) ? !withinRange : withinRange;
+    }
+
+    function getNotificationIncidents(assignments, semester, specialSlots) {
+        const rules = readNotificationRules(semester).filter(function (rule) { return rule.enabled !== false; });
+        const classesById = new Map(readRecords(KEYS.turmas).map(function (turma) {
+            return [String(turma.id), turma];
+        }));
+        const coursesById = new Map(readRecords(KEYS.cursos).map(function (course) {
+            return [String(course.id), course];
+        }));
+        const slots = readRecords(KEYS.horarios).concat(specialSlots || []).filter(function (slot) {
+            return String(slot.tipo || 'Aula').toLowerCase() === 'aula';
+        });
+        const slotsById = new Map(slots.map(function (slot) { return [String(slot.id), slot]; }));
+        const slotsByDay = new Map();
+        slots.forEach(function (slot) {
+            if (!slotsByDay.has(String(slot.dia_semana))) slotsByDay.set(String(slot.dia_semana), []);
+            slotsByDay.get(String(slot.dia_semana)).push(slot);
+        });
+        slotsByDay.forEach(function (daySlots) {
+            daySlots.sort(function (a, b) { return String(a.hora_inicio || '').localeCompare(String(b.hora_inicio || '')); });
+        });
+        const incidents = [];
+
+        rules.forEach(function (rule) {
+            const occurrenceTypes = notificationRuleOccurrenceTypes(rule);
+            const ruleIncidentStart = incidents.length;
+            occurrenceTypes.forEach(function (occurrenceType) {
+            if (occurrenceType === 'teacher-shifts') {
+                const byTeacherDay = new Map();
+                (assignments || []).forEach(function (assignment) {
+                    if (!notificationScheduleMatches(rule, assignment, slotsById) ||
+                        !notificationAssignmentMatchesCourse(rule, assignment, classesById, coursesById)) return;
+                    if (rule.turmaId && String(rule.turmaId) !== String(assignment.turma_id || '')) return;
+                    if (rule.disciplinaId && String(rule.disciplinaId) !== String(assignment.disciplina_id || '')) return;
+                    assignmentTeacherIds(assignment).forEach(function (teacherId) {
+                        if (rule.professorId && String(rule.professorId) !== teacherId) return;
+                        const day = String(assignment.dia_semana || '');
+                        const key = teacherId + '|' + day;
+                        if (!byTeacherDay.has(key)) byTeacherDay.set(key, { teacherId: teacherId, day: day, shifts: new Set() });
+                        const period = notificationPeriod(assignment, slotsById);
+                        if (period) byTeacherDay.get(key).shifts.add(period);
+                    });
+                });
+                byTeacherDay.forEach(function (group) {
+                    const shifts = Array.from(group.shifts);
+                    if (!notificationOccurrenceCountMatches(rule, shifts.length, 2)) return;
+                    const teacherName = nameById(KEYS.professores, group.teacherId, 'Professor');
+                    incidents.push({
+                        ruleId: String(rule.id),
+                        occurrenceType: occurrenceType,
+                        id: String(rule.id) + '|teacher-shifts|' + group.teacherId + '|' + group.day,
+                        title: rule.title,
+                        severity: rule.severity || 'warning',
+                        action: rule.action || 'toast',
+                        repeatMode: rule.repeatMode || 'once-session',
+                        message: notificationMessage(Object.assign({}, rule, { type: occurrenceType }), {
+                            professor: teacherName, dia: group.day, turnos: shifts.join(', '), aulas: '', turma: '', disciplina: '',
+                            horario: shifts.join(', '), quantidade: String(shifts.length)
+                        }),
+                        context: teacherName + ' · ' + group.day + ' · ' + shifts.join(' / ')
+                    });
+                });
+                return;
+            }
+
+            if (occurrenceType === 'teacher-class') {
+                if (notificationIsNegated(rule)) {
+                    const selectedDays = Array.isArray(rule.daysOfWeek) && rule.daysOfWeek.length
+                        ? rule.daysOfWeek
+                        : (rule.dayOfWeek ? [rule.dayOfWeek] : []);
+                    const teacherIds = rule.professorId
+                        ? [String(rule.professorId)]
+                        : activeRecords(KEYS.professores, ['ativo', 'ativa']).map(function (teacher) { return String(teacher.id); });
+                    selectedDays.forEach(function (day) {
+                        teacherIds.forEach(function (teacherId) {
+                            const lessons = (assignments || []).filter(function (assignment) {
+                                return String(assignment.dia_semana || '') === day &&
+                                    assignmentTeacherIds(assignment).includes(teacherId) &&
+                                    (!rule.turmaId || String(rule.turmaId) === String(assignment.turma_id || '')) &&
+                                    (!rule.disciplinaId || String(rule.disciplinaId) === String(assignment.disciplina_id || '')) &&
+                                    notificationAssignmentMatchesCourse(rule, assignment, classesById, coursesById) &&
+                                    notificationScheduleMatches(rule, assignment, slotsById);
+                            });
+                            if (!notificationOccurrenceCountMatches(rule, lessons.length, 1)) return;
+                            const teacherName = nameById(KEYS.professores, teacherId, 'Professor');
+                            const scheduleLabel = lessons.length
+                                ? Array.from(new Set(lessons.map(function (assignment) {
+                                    const slot = slotsById.get(String(assignment.horario_id)) || {};
+                                    return slot.hora_inicio && slot.hora_fim
+                                        ? slot.hora_inicio + '–' + slot.hora_fim
+                                        : String(slot.hora_inicio || '');
+                                }).filter(Boolean))).join(', ')
+                                : 'sem aula nos horários observados';
+                            incidents.push({
+                                ruleId: String(rule.id),
+                                occurrenceType: occurrenceType,
+                                id: String(rule.id) + '|teacher-class-not|' + teacherId + '|' + day,
+                                title: rule.title,
+                                severity: rule.severity || 'warning',
+                                action: rule.action || 'toast',
+                                repeatMode: rule.repeatMode || 'once-session',
+                                message: notificationMessage(Object.assign({}, rule, { type: occurrenceType }), {
+                                    professor: teacherName,
+                                    disciplina: rule.disciplinaId
+                                        ? nameById(KEYS.disciplinas, rule.disciplinaId, 'Disciplina')
+                                        : 'qualquer disciplina',
+                                    turma: rule.turmaId ? nameById(KEYS.turmas, rule.turmaId, 'Turma') : 'qualquer turma',
+                                    dia: notificationWeekdayLabel(day),
+                                    turnos: '',
+                                    aulas: String(lessons.length),
+                                    horario: scheduleLabel,
+                                    quantidade: String(lessons.length)
+                                }),
+                                context: teacherName + ' · ' + notificationWeekdayLabel(day) + ' · ' + scheduleLabel
+                            });
+                        });
+                    });
+                    return;
+                }
+                const byTeacherDay = new Map();
+                (assignments || []).forEach(function (assignment) {
+                    if (!notificationScheduleMatches(rule, assignment, slotsById) ||
+                        !notificationAssignmentMatchesCourse(rule, assignment, classesById, coursesById)) return;
+                    if (rule.turmaId && String(rule.turmaId) !== String(assignment.turma_id || '')) return;
+                    if (rule.disciplinaId && String(rule.disciplinaId) !== String(assignment.disciplina_id || '')) return;
+                    assignmentTeacherIds(assignment).forEach(function (teacherId) {
+                        if (rule.professorId && String(rule.professorId) !== teacherId) return;
+                        const day = String(assignment.dia_semana || '');
+                        const key = teacherId + '|' + day;
+                        if (!byTeacherDay.has(key)) {
+                            byTeacherDay.set(key, { teacherId: teacherId, day: day, lessons: [] });
+                        }
+                        const slot = slotsById.get(String(assignment.horario_id)) || {};
+                        const start = String(slot.hora_inicio || assignment.hora_inicio || '');
+                        const end = String(slot.hora_fim || assignment.hora_fim || '');
+                        byTeacherDay.get(key).lessons.push({
+                            assignment: assignment,
+                            time: start && end ? start + '–' + end : start
+                        });
+                    });
+                });
+                byTeacherDay.forEach(function (group) {
+                    if (!notificationCountMatches(rule, group.lessons.length, 1)) return;
+                    const teacherName = nameById(KEYS.professores, group.teacherId, 'Professor');
+                    const classNames = Array.from(new Set(group.lessons.map(function (lesson) {
+                        const assignment = lesson.assignment;
+                        return nameById(KEYS.turmas, assignment.turma_id, assignment.turma_nome || 'Turma');
+                    })));
+                    const subjectNames = Array.from(new Set(group.lessons.map(function (lesson) {
+                        const assignment = lesson.assignment;
+                        return nameById(KEYS.disciplinas, assignment.disciplina_id, assignment.disciplina_nome || 'Disciplina');
+                    })));
+                    const timeLabels = Array.from(new Set(group.lessons.map(function (lesson) {
+                        return lesson.time;
+                    }).filter(Boolean)));
+                    const first = group.lessons[0].assignment;
+                    const dayLabel = notificationWeekdayLabel(group.day);
+                    incidents.push({
+                        ruleId: String(rule.id),
+                        occurrenceType: occurrenceType,
+                        id: String(rule.id) + '|teacher-class|' + group.teacherId + '|' + group.day,
+                        title: rule.title,
+                        severity: rule.severity || 'warning',
+                        action: rule.action || 'toast',
+                        repeatMode: rule.repeatMode || 'once-session',
+                        message: notificationMessage(Object.assign({}, rule, { type: occurrenceType }), {
+                            professor: teacherName,
+                            disciplina: subjectNames.join(', ') || nameById(KEYS.disciplinas, first.disciplina_id, 'Disciplina'),
+                            turma: classNames.join(', '),
+                            dia: dayLabel,
+                            turnos: '',
+                            aulas: String(group.lessons.length),
+                            horario: timeLabels.join(', '),
+                            quantidade: String(group.lessons.length)
+                        }),
+                        context: teacherName + ' · ' + dayLabel + ' · ' + timeLabels.join(', ') + ' · ' + classNames.join(' / ')
+                    });
+                });
+                return;
+            }
+
+            if (occurrenceType === 'teacher-daily-count') {
+                const byTeacherDay = new Map();
+                (assignments || []).forEach(function (assignment) {
+                    if (!notificationScheduleMatches(rule, assignment, slotsById) ||
+                        !notificationAssignmentMatchesCourse(rule, assignment, classesById, coursesById)) return;
+                    if (rule.turmaId && String(rule.turmaId) !== String(assignment.turma_id || '')) return;
+                    if (rule.disciplinaId && String(rule.disciplinaId) !== String(assignment.disciplina_id || '')) return;
+                    assignmentTeacherIds(assignment).forEach(function (teacherId) {
+                        if (rule.professorId && String(rule.professorId) !== teacherId) return;
+                        const day = String(assignment.dia_semana || '');
+                        const key = teacherId + '|' + day;
+                        if (!byTeacherDay.has(key)) byTeacherDay.set(key, { teacherId: teacherId, day: day, assignments: [] });
+                        byTeacherDay.get(key).assignments.push(assignment);
+                    });
+                });
+                byTeacherDay.forEach(function (group) {
+                    if (!notificationOccurrenceCountMatches(rule, group.assignments.length, 3)) return;
+                    const teacherName = nameById(KEYS.professores, group.teacherId, 'Professor');
+                    const first = group.assignments[0];
+                    const className = nameById(KEYS.turmas, first.turma_id, first.turma_nome || 'Turma');
+                    const subjectName = nameById(KEYS.disciplinas, first.disciplina_id, first.disciplina_nome || 'Disciplina');
+                    incidents.push({
+                        ruleId: String(rule.id),
+                        occurrenceType: occurrenceType,
+                        id: String(rule.id) + '|teacher-daily-count|' + group.teacherId + '|' + group.day,
+                        title: rule.title,
+                        severity: rule.severity || 'warning',
+                        action: rule.action || 'toast',
+                        repeatMode: rule.repeatMode || 'once-session',
+                        message: notificationMessage(Object.assign({}, rule, { type: occurrenceType }), {
+                            professor: teacherName,
+                            disciplina: subjectName,
+                            turma: className,
+                            dia: group.day,
+                            turnos: '',
+                            aulas: String(group.assignments.length),
+                            horario: '',
+                            quantidade: String(group.assignments.length)
+                        }),
+                        context: teacherName + ' · ' + group.day + ' · ' + group.assignments.length + ' aulas'
+                    });
+                });
+                return;
+            }
+
+            if (occurrenceType === 'teacher-overlap') {
+                const byTeacherDay = new Map();
+                (assignments || []).forEach(function (assignment) {
+                    if (!notificationScheduleMatches(rule, assignment, slotsById) ||
+                        !notificationAssignmentMatchesCourse(rule, assignment, classesById, coursesById)) return;
+                    const slot = slotsById.get(String(assignment.horario_id)) || {};
+                    const start = String(slot.hora_inicio || assignment.hora_inicio || '');
+                    const end = String(slot.hora_fim || assignment.hora_fim || '');
+                    const startMatch = start.match(/^(\d{1,2}):(\d{2})$/);
+                    const endMatch = end.match(/^(\d{1,2}):(\d{2})$/);
+                    if (!startMatch || !endMatch) return;
+                    const startMinute = Number(startMatch[1]) * 60 + Number(startMatch[2]);
+                    const endMinute = Number(endMatch[1]) * 60 + Number(endMatch[2]);
+                    if (endMinute <= startMinute) return;
+                    const day = String(assignment.dia_semana || '');
+                    assignmentTeacherIds(assignment).forEach(function (teacherId) {
+                        if (rule.professorId && String(rule.professorId) !== teacherId) return;
+                        const key = teacherId + '|' + day;
+                        if (!byTeacherDay.has(key)) {
+                            byTeacherDay.set(key, { teacherId: teacherId, day: day, assignments: [] });
+                        }
+                        byTeacherDay.get(key).assignments.push({
+                            assignment: assignment,
+                            classId: String(assignment.turma_id || ''),
+                            disciplineId: String(assignment.disciplina_id || ''),
+                            start: startMinute,
+                            end: endMinute,
+                            startLabel: start,
+                            endLabel: end
+                        });
+                    });
+                });
+                byTeacherDay.forEach(function (group) {
+                    const conflictsByRange = new Map();
+                    for (let i = 0; i < group.assignments.length; i += 1) {
+                        for (let j = i + 1; j < group.assignments.length; j += 1) {
+                            const first = group.assignments[i];
+                            const second = group.assignments[j];
+                            const overlapStart = Math.max(first.start, second.start);
+                            const overlapEnd = Math.min(first.end, second.end);
+                            if (!first.classId || first.classId === second.classId || overlapStart >= overlapEnd) continue;
+                            if (rule.turmaId && first.classId !== String(rule.turmaId) && second.classId !== String(rule.turmaId)) continue;
+                            if (rule.disciplinaId && first.disciplineId !== String(rule.disciplinaId) &&
+                                second.disciplineId !== String(rule.disciplinaId)) continue;
+                            const range = overlapStart + '|' + overlapEnd;
+                            if (!conflictsByRange.has(range)) conflictsByRange.set(range, new Set());
+                            conflictsByRange.get(range).add(i);
+                            conflictsByRange.get(range).add(j);
+                        }
+                    }
+                    if (notificationIsNegated(rule)) {
+                        const conflictIndexes = new Set();
+                        conflictsByRange.forEach(function (conflicts) {
+                            conflicts.forEach(function (index) { conflictIndexes.add(index); });
+                        });
+                        if (!notificationOccurrenceCountMatches(rule, conflictIndexes.size, 2)) return;
+                        const teacherName = nameById(KEYS.professores, group.teacherId, 'Professor');
+                        const relevantAssignments = (conflictIndexes.size
+                            ? Array.from(conflictIndexes).map(function (index) { return group.assignments[index]; })
+                            : group.assignments.filter(function (item) {
+                                return (!rule.turmaId || String(rule.turmaId) === item.classId) &&
+                                    (!rule.disciplinaId || String(rule.disciplinaId) === item.disciplineId);
+                            })).map(function (item) { return item.assignment; });
+                        if (!relevantAssignments.length) return;
+                        const classNames = Array.from(new Set(relevantAssignments.map(function (assignment) {
+                            return nameById(KEYS.turmas, assignment.turma_id, assignment.turma_nome || 'Turma');
+                        })));
+                        const first = relevantAssignments[0];
+                        const scheduleLabels = Array.from(new Set(relevantAssignments.map(function (assignment) {
+                            const slot = slotsById.get(String(assignment.horario_id)) || {};
+                            return slot.hora_inicio && slot.hora_fim
+                                ? slot.hora_inicio + '–' + slot.hora_fim
+                                : '';
+                        }).filter(Boolean)));
+                        const scheduleLabel = scheduleLabels.length ? scheduleLabels.join(', ') : 'sem conflito simultâneo';
+                        incidents.push({
+                            ruleId: String(rule.id),
+                            occurrenceType: occurrenceType,
+                            id: String(rule.id) + '|teacher-overlap-not|' + group.teacherId + '|' + group.day,
+                            title: rule.title,
+                            severity: rule.severity || 'warning',
+                            action: rule.action || 'toast',
+                            repeatMode: rule.repeatMode || 'once-session',
+                            message: notificationMessage(Object.assign({}, rule, { type: occurrenceType }), {
+                                professor: teacherName,
+                                disciplina: nameById(KEYS.disciplinas, first.disciplina_id, first.disciplina_nome || 'Disciplina'),
+                                turma: classNames.join(', '),
+                                dia: group.day,
+                                turnos: '',
+                                aulas: String(conflictIndexes.size),
+                                horario: scheduleLabel,
+                                quantidade: String(conflictIndexes.size)
+                            }),
+                            context: teacherName + ' · ' + group.day + ' · ' + scheduleLabel + ' · ' + classNames.join(' / ')
+                        });
+                        return;
+                    }
+                    conflictsByRange.forEach(function (conflicts, range) {
+                        if (!notificationCountMatches(rule, conflicts.size, 2)) return;
+                        const teacherName = nameById(KEYS.professores, group.teacherId, 'Professor');
+                        const conflictAssignments = Array.from(conflicts).map(function (index) {
+                            return group.assignments[index].assignment;
+                        });
+                        const classNames = Array.from(new Set(conflictAssignments.map(function (assignment) {
+                            return nameById(KEYS.turmas, assignment.turma_id, assignment.turma_nome || 'Turma');
+                        })));
+                        const rangeParts = range.split('|').map(Number);
+                        const formatMinute = function (minute) {
+                            return String(Math.floor(minute / 60)).padStart(2, '0') + ':' +
+                                String(minute % 60).padStart(2, '0');
+                        };
+                        const timeLabel = formatMinute(rangeParts[0]) + '–' + formatMinute(rangeParts[1]);
+                        const first = conflictAssignments[0];
+                        incidents.push({
+                            ruleId: String(rule.id),
+                            occurrenceType: occurrenceType,
+                            id: String(rule.id) + '|teacher-overlap|' + group.teacherId + '|' + group.day + '|' +
+                                range + '|' + Array.from(conflicts).sort(function (a, b) { return a - b; }).join(','),
+                            title: rule.title,
+                            severity: rule.severity || 'warning',
+                            action: rule.action || 'toast',
+                            repeatMode: rule.repeatMode || 'once-session',
+                            message: notificationMessage(Object.assign({}, rule, { type: occurrenceType }), {
+                                professor: teacherName,
+                                disciplina: nameById(KEYS.disciplinas, first.disciplina_id, first.disciplina_nome || 'Disciplina'),
+                                turma: classNames.join(', '),
+                                dia: group.day,
+                                turnos: '',
+                                aulas: String(conflicts.size),
+                                horario: timeLabel,
+                                quantidade: String(conflicts.size)
+                            }),
+                            context: teacherName + ' · ' + group.day + ' · ' + timeLabel + ' · ' + classNames.join(' / ')
+                        });
+                    });
+                });
+                return;
+            }
+
+            if (occurrenceType === 'daily-count') {
+                const byClassDay = new Map();
+                (assignments || []).forEach(function (assignment) {
+                    const classId = String(assignment.turma_id || '');
+                    const day = String(assignment.dia_semana || '');
+                    if (!classId || !notificationScheduleMatches(rule, assignment, slotsById) ||
+                        !notificationAssignmentMatchesCourse(rule, assignment, classesById, coursesById)) return;
+                    if (rule.turmaId && String(rule.turmaId) !== classId) return;
+                    if (rule.disciplinaId && String(rule.disciplinaId) !== String(assignment.disciplina_id || '')) return;
+                    if (rule.professorId && !assignmentTeacherIds(assignment).includes(String(rule.professorId))) return;
+                    const key = classId + '|' + day;
+                    if (!byClassDay.has(key)) byClassDay.set(key, { classId: classId, day: day, assignments: [] });
+                    byClassDay.get(key).assignments.push(assignment);
+                });
+                byClassDay.forEach(function (group) {
+                    if (!notificationOccurrenceCountMatches(rule, group.assignments.length, 3)) return;
+                    const first = group.assignments[0];
+                    const className = nameById(KEYS.turmas, group.classId, first.turma_nome || 'Turma');
+                    const subjectName = nameById(KEYS.disciplinas, first.disciplina_id, first.disciplina_nome || 'Disciplina');
+                    const teacherId = rule.professorId || assignmentTeacherIds(first)[0] || '';
+                    const teacherName = teacherId
+                        ? nameById(KEYS.professores, teacherId, first.professor_nome || 'Professor')
+                        : 'Professor';
+                    incidents.push({
+                        ruleId: String(rule.id),
+                        occurrenceType: occurrenceType,
+                        id: String(rule.id) + '|daily-count|' + group.classId + '|' + group.day,
+                        title: rule.title,
+                        severity: rule.severity || 'warning',
+                        action: rule.action || 'toast',
+                        repeatMode: rule.repeatMode || 'once-session',
+                        message: notificationMessage(Object.assign({}, rule, { type: occurrenceType }), {
+                            professor: teacherName,
+                            disciplina: subjectName,
+                            turma: className,
+                            dia: group.day,
+                            turnos: '',
+                            aulas: String(group.assignments.length),
+                            horario: '',
+                            quantidade: String(group.assignments.length)
+                        }),
+                        context: className + ' · ' + group.day + ' · ' + group.assignments.length + ' aulas'
+                    });
+                });
+                return;
+            }
+
+            if (occurrenceType === 'discipline-gap') {
+                const byClassDayDiscipline = new Map();
+                (assignments || []).forEach(function (assignment) {
+                    const classId = String(assignment.turma_id || '');
+                    const disciplineId = String(assignment.disciplina_id || '');
+                    const day = String(assignment.dia_semana || '');
+                    if (!classId || !disciplineId || !notificationScheduleMatches(rule, assignment, slotsById) ||
+                        !notificationAssignmentMatchesCourse(rule, assignment, classesById, coursesById)) return;
+                    if (rule.turmaId && String(rule.turmaId) !== classId) return;
+                    if (rule.disciplinaId && String(rule.disciplinaId) !== disciplineId) return;
+                    if (rule.professorId && !assignmentTeacherIds(assignment).includes(String(rule.professorId))) return;
+                    const key = classId + '|' + day + '|' + disciplineId;
+                    if (!byClassDayDiscipline.has(key)) {
+                        byClassDayDiscipline.set(key, {
+                            classId: classId,
+                            day: day,
+                            disciplineId: disciplineId,
+                            assignments: []
+                        });
+                    }
+                    byClassDayDiscipline.get(key).assignments.push(assignment);
+                });
+                byClassDayDiscipline.forEach(function (group) {
+                    const daySlots = (slotsByDay.get(group.day) || []).filter(function (slot) {
+                        return !slot.turma_id || String(slot.turma_id) === group.classId;
+                    });
+                    const slotOrder = new Map(daySlots.map(function (slot, index) {
+                        return [String(slot.id), index];
+                    }));
+                    const ordered = group.assignments.map(function (assignment) {
+                        const slot = slotsById.get(String(assignment.horario_id)) || {};
+                        const start = String(slot.hora_inicio || assignment.hora_inicio || '');
+                        const slotIndex = slotOrder.has(String(assignment.horario_id))
+                            ? slotOrder.get(String(assignment.horario_id))
+                            : daySlots.findIndex(function (item) {
+                                return String(item.hora_inicio || '') === start;
+                            });
+                        return { assignment: assignment, order: slotIndex, start: start };
+                    }).sort(function (first, second) {
+                        if (first.order >= 0 && second.order >= 0 && first.order !== second.order) {
+                            return first.order - second.order;
+                        }
+                        return first.start.localeCompare(second.start);
+                    });
+                    const separatedIndexes = new Set();
+                    const separatedPairs = [];
+                    for (let firstIndex = 0; firstIndex < ordered.length; firstIndex += 1) {
+                        for (let secondIndex = firstIndex + 1; secondIndex < ordered.length; secondIndex += 1) {
+                            const first = ordered[firstIndex];
+                            const second = ordered[secondIndex];
+                            if (first.order < 0 || second.order < 0 || second.order - first.order <= 1) continue;
+                            separatedIndexes.add(firstIndex);
+                            separatedIndexes.add(secondIndex);
+                            separatedPairs.push({
+                                first: first,
+                                second: second,
+                                periodsBetween: second.order - first.order - 1
+                            });
+                        }
+                    }
+                    const separatedLessons = Array.from(separatedIndexes).map(function (index) {
+                        return ordered[index];
+                    });
+                    if (!notificationOccurrenceCountMatches(rule, separatedLessons.length, 2)) return;
+                    const className = nameById(KEYS.turmas, group.classId, ordered[0] && ordered[0].assignment.turma_nome || 'Turma');
+                    const disciplineName = nameById(
+                        KEYS.disciplinas,
+                        group.disciplineId,
+                        ordered[0] && ordered[0].assignment.disciplina_nome || 'Disciplina'
+                    );
+                    const teacherIds = Array.from(new Set((separatedLessons.length
+                        ? separatedLessons
+                        : ordered).reduce(function (ids, item) {
+                        return ids.concat(assignmentTeacherIds(item.assignment));
+                    }, [])));
+                    const teacherName = rule.professorId
+                        ? nameById(KEYS.professores, rule.professorId, 'Professor')
+                        : teacherIds.map(function (teacherId) {
+                            return nameById(KEYS.professores, teacherId, 'Professor');
+                        }).join(', ') || 'Professor';
+                    const times = Array.from(new Set((separatedLessons.length
+                        ? separatedLessons
+                        : ordered).map(function (item) {
+                        const slot = slotsById.get(String(item.assignment.horario_id)) || {};
+                        return slot.hora_inicio && slot.hora_fim
+                            ? slot.hora_inicio + '–' + slot.hora_fim
+                            : item.start;
+                    }).filter(Boolean)));
+                    const maxPeriodsBetween = separatedPairs.reduce(function (maximum, pair) {
+                        return Math.max(maximum, pair.periodsBetween);
+                    }, 0);
+                    const spacing = separatedPairs.length
+                        ? maxPeriodsBetween + ' período' + (maxPeriodsBetween === 1 ? '' : 's') + ' entre as aulas'
+                        : 'sem repetição separada por intervalo';
+                    const dayLabel = notificationWeekdayLabel(group.day);
+                    incidents.push({
+                        ruleId: String(rule.id),
+                        occurrenceType: occurrenceType,
+                        id: String(rule.id) + '|discipline-gap|' + group.classId + '|' + group.day + '|' + group.disciplineId,
+                        title: rule.title,
+                        severity: rule.severity || 'warning',
+                        action: rule.action || 'toast',
+                        repeatMode: rule.repeatMode || 'once-session',
+                        message: notificationMessage(Object.assign({}, rule, { type: occurrenceType }), {
+                            professor: teacherName,
+                            disciplina: disciplineName,
+                            turma: className,
+                            dia: dayLabel,
+                            turnos: '',
+                            aulas: String(separatedLessons.length),
+                            horario: times.join(', '),
+                            quantidade: String(separatedLessons.length)
+                        }),
+                        context: className + ' · ' + dayLabel + ' · ' + disciplineName + ' · ' +
+                            (times.length ? times.join(', ') : 'horários não identificados') + ' · ' + spacing
+                    });
+                });
+                return;
+            }
+
+            if (occurrenceType !== 'consecutive') return;
+            const byClassDay = new Map();
+            (assignments || []).forEach(function (assignment) {
+                const day = String(assignment.dia_semana || '');
+                const classId = String(assignment.turma_id || '');
+                const key = classId + '|' + day;
+                if (!byClassDay.has(key)) byClassDay.set(key, { classId: classId, day: day, assignments: [] });
+                byClassDay.get(key).assignments.push(assignment);
+            });
+            byClassDay.forEach(function (group) {
+                const daySlots = (slotsByDay.get(group.day) || []).filter(function (slot) {
+                    return !slot.turma_id || String(slot.turma_id) === group.classId;
+                });
+                const slotOrder = new Map(daySlots.map(function (slot, index) { return [String(slot.id), index]; }));
+                const ordered = group.assignments.map(function (assignment) {
+                    const slot = slotsById.get(String(assignment.horario_id)) || {};
+                    return {
+                        assignment: assignment,
+                        order: slotOrder.has(String(assignment.horario_id))
+                            ? slotOrder.get(String(assignment.horario_id))
+                            : daySlots.findIndex(function (item) {
+                                return String(item.hora_inicio || '') === String(assignment.hora_inicio || slot.hora_inicio || '');
+                            }),
+                        start: String(slot.hora_inicio || assignment.hora_inicio || '')
+                    };
+                }).sort(function (a, b) {
+                    if (a.order >= 0 && b.order >= 0 && a.order !== b.order) return a.order - b.order;
+                    return a.start.localeCompare(b.start);
+                });
+                const matchesRule = function (assignment) {
+                    return (!rule.turmaId || String(rule.turmaId) === group.classId) &&
+                        (!rule.disciplinaId || String(rule.disciplinaId) === String(assignment.disciplina_id || '')) &&
+                        (!rule.professorId || assignmentTeacherIds(assignment).includes(String(rule.professorId))) &&
+                        notificationAssignmentMatchesCourse(rule, assignment, classesById, coursesById) &&
+                        notificationScheduleMatches(rule, assignment, slotsById);
+                };
+                const matchedOrders = new Set(ordered.filter(function (item) {
+                    return item.order >= 0 && matchesRule(item.assignment);
+                }).map(function (item) { return item.order; }));
+                if (Array.isArray(rule.blocks) && rule.blocks.includes('not')) {
+                    const isolated = ordered.filter(function (item) {
+                        return item.order >= 0 && matchesRule(item.assignment) &&
+                            !matchedOrders.has(item.order - 1) && !matchedOrders.has(item.order + 1);
+                    });
+                    if (!notificationCountMatches(rule, isolated.length, 1)) return;
+                    isolated.forEach(function (item) {
+                        const assignment = item.assignment;
+                        const className = nameById(KEYS.turmas, group.classId, assignment.turma_nome || 'Turma');
+                        const subjectName = nameById(KEYS.disciplinas, assignment.disciplina_id, assignment.disciplina_nome || 'Disciplina');
+                        const teacherId = rule.professorId || assignmentTeacherIds(assignment)[0] || '';
+                        const selectedTeacher = teacherId
+                            ? nameById(KEYS.professores, teacherId, assignment.professor_nome || 'Professor')
+                            : (assignment.professor_nome || 'Professor');
+                        const slot = slotsById.get(String(assignment.horario_id)) || {};
+                        const scheduleLabel = slot.hora_inicio && slot.hora_fim
+                            ? slot.hora_inicio + '–' + slot.hora_fim
+                            : (item.start || '');
+                        incidents.push({
+                            ruleId: String(rule.id),
+                            occurrenceType: occurrenceType,
+                            id: String(rule.id) + '|not-consecutive|' + group.classId + '|' + group.day + '|' +
+                                String(assignment.horario_id || assignment.id),
+                            title: rule.title,
+                            severity: rule.severity || 'warning',
+                            action: rule.action || 'toast',
+                            repeatMode: rule.repeatMode || 'once-session',
+                            message: notificationMessage(Object.assign({}, rule, { type: occurrenceType }), {
+                                professor: selectedTeacher,
+                                disciplina: subjectName,
+                                turma: className,
+                                dia: group.day,
+                                turnos: '',
+                                aulas: '1',
+                                horario: scheduleLabel,
+                                quantidade: String(isolated.length)
+                            }),
+                            context: className + ' · ' + group.day + ' · ' + scheduleLabel + ' · ' + subjectName
+                        });
+                    });
+                    return;
+                }
+                let run = [];
+                function finishRun() {
+                    if (!notificationCountMatches(rule, run.length, 3)) {
+                        run = [];
+                        return;
+                    }
+                    const first = run[0].assignment;
+                    const className = nameById(KEYS.turmas, group.classId, first.turma_nome || 'Turma');
+                    const subjectName = nameById(KEYS.disciplinas, first.disciplina_id, first.disciplina_nome || 'Disciplina');
+                    const selectedTeacher = rule.professorId
+                        ? nameById(KEYS.professores, rule.professorId, 'Professor')
+                        : (assignmentTeacherIds(first).length ? nameById(KEYS.professores, assignmentTeacherIds(first)[0], first.professor_nome || 'Professor') : 'Professor');
+                    const last = run[run.length - 1].assignment;
+                    const firstSlot = slotsById.get(String(first.horario_id)) || {};
+                    const lastSlot = slotsById.get(String(last.horario_id)) || {};
+                    const scheduleLabel = firstSlot.hora_inicio && lastSlot.hora_fim
+                        ? firstSlot.hora_inicio + '–' + lastSlot.hora_fim
+                        : '';
+                    incidents.push({
+                        ruleId: String(rule.id),
+                        occurrenceType: occurrenceType,
+                        id: String(rule.id) + '|consecutive|' + group.classId + '|' + group.day + '|' + String(first.horario_id || first.id),
+                        title: rule.title,
+                        severity: rule.severity || 'warning',
+                        action: rule.action || 'toast',
+                        repeatMode: rule.repeatMode || 'once-session',
+                        message: notificationMessage(Object.assign({}, rule, { type: occurrenceType }), {
+                            professor: selectedTeacher,
+                            disciplina: subjectName,
+                            turma: className,
+                            dia: group.day,
+                            turnos: '',
+                            aulas: String(run.length),
+                            horario: scheduleLabel,
+                            quantidade: String(run.length)
+                        }),
+                        context: className + ' · ' + group.day + ' · ' + run.length + ' aulas'
+                    });
+                    run = [];
+                }
+                ordered.forEach(function (item) {
+                    const assignment = item.assignment;
+                    const matches = matchesRule(assignment);
+                    const previous = run.length ? run[run.length - 1] : null;
+                    const isAdjacent = previous && item.order >= 0 && previous.order >= 0 && item.order === previous.order + 1;
+                    if (!matches || (previous && !isAdjacent)) finishRun();
+                    if (matches) run.push(item);
+                });
+                finishRun();
+            });
+            });
+            const ruleIncidents = incidents.splice(ruleIncidentStart);
+            const logicOperators = notificationRuleLogicOperators(rule, occurrenceTypes.length);
+            const matchingTypes = new Set(ruleIncidents.map(function (incident) { return incident.occurrenceType; }));
+            const conditionGroups = [[]];
+            occurrenceTypes.forEach(function (occurrenceType, index) {
+                if (index && logicOperators[index - 1] === 'or') conditionGroups.push([]);
+                conditionGroups[conditionGroups.length - 1].push(occurrenceType);
+            });
+            const acceptedTypes = new Set();
+            conditionGroups.forEach(function (group) {
+                if (!group.every(function (occurrenceType) { return matchingTypes.has(occurrenceType); })) return;
+                group.forEach(function (occurrenceType) { acceptedTypes.add(occurrenceType); });
+            });
+            incidents.push.apply(incidents, ruleIncidents.filter(function (incident) {
+                return acceptedTypes.has(incident.occurrenceType);
+            }));
+        });
+        const uniqueIncidents = [];
+        const seenIncidents = new Set();
+        incidents.forEach(function (incident) {
+            const key = [incident.ruleId, incident.context, incident.message].join('|');
+            if (seenIncidents.has(key)) return;
+            seenIncidents.add(key);
+            uniqueIncidents.push(incident);
+        });
+        return uniqueIncidents;
+    }
+
+    function notificationSelectOptions(records, selectedId, placeholder) {
+        return '<option value="">' + h(placeholder) + '</option>' + records.map(function (record) {
+            return '<option value="' + h(record.id) + '"' +
+                (String(record.id) === String(selectedId || '') ? ' selected' : '') + '>' + h(record.nome || 'Sem nome') + '</option>';
+        }).join('');
+    }
+
+    function notificationDisciplineSelectOptions(selectedId, placeholder) {
+        return '<option value="">' + h(placeholder) + '</option>' + readRecords(KEYS.disciplinas).map(function (discipline) {
+            const courseName = discipline.curso_id
+                ? nameById(KEYS.cursos, discipline.curso_id, discipline.curso_nome || '')
+                : String(discipline.curso_nome || '');
+            const label = String(discipline.nome || 'Sem nome') +
+                (courseName ? ' — ' + courseName : '');
+            return '<option value="' + h(discipline.id) + '"' +
+                (String(discipline.id) === String(selectedId || '') ? ' selected' : '') + '>' + h(label) + '</option>';
+        }).join('');
+    }
+
+    const NOTIFICATION_BLOCKS = Object.assign({}, NOTIFICATION_OCCURRENCE_BLOCKS, {
+        teacher: { label: 'Professor', icon: 'bi-person-workspace', help: 'Filtre pelo docente envolvido.' },
+        course: { label: 'Curso', icon: 'bi-mortarboard', help: 'Restrinja a regra às turmas de um curso.' },
+        class: { label: 'Turma', icon: 'bi-people', help: 'Limite a regra a uma turma.' },
+        discipline: { label: 'Disciplina', icon: 'bi-book', help: 'Observe uma disciplina específica.' },
+        'filter-day': { label: 'Dia da semana', icon: 'bi-calendar-week', help: 'Escolha um ou mais dias para observar.' },
+        'filter-start': { label: 'A partir de', icon: 'bi-box-arrow-in-right', help: 'Defina o primeiro horário observado.' },
+        'filter-end': { label: 'Até', icon: 'bi-box-arrow-right', help: 'Defina o último horário observado.' },
+        'filter-period': { label: 'Turno', icon: 'bi-sun', help: 'Escolha manhã, tarde ou noite.' },
+        'filter-co-teaching': { label: 'Co-docência', icon: 'bi-people-fill', help: 'Filtre aulas com ou sem mais de um docente.' },
+        not: { label: 'Não', icon: 'bi-slash-circle', help: 'Inverta a ocorrência escolhida para encontrar o contrário.' },
+        count: { label: 'Quantidade', icon: 'bi-123', help: 'Escolha o limite que dispara o aviso.' },
+        frequency: { label: 'Frequência', icon: 'bi-broadcast', help: 'Escolha em quais telas os pop-ups aparecem.' },
+        action: { label: 'Ação', icon: 'bi-bell', help: 'Defina a mensagem e o destaque.' }
+    });
+
+    function notificationPrimaryTypeFromBlocks(blocks) {
+        return notificationOccurrenceTypesFromBlocks(blocks)[0] || 'consecutive';
+    }
+
+    function notificationOccurrenceBlockForType(type) {
+        const block = Object.keys(NOTIFICATION_OCCURRENCE_BLOCKS).find(function (key) {
+            return NOTIFICATION_OCCURRENCE_BLOCKS[key].type === type;
+        });
+        return block || 'occurrence-consecutive';
+    }
+
+    function renderNotificationLogicConnector(operator, index, leftBlockType, rightBlockType) {
+        const leftLabel = NOTIFICATION_OCCURRENCE_BLOCKS[leftBlockType].label;
+        const rightLabel = NOTIFICATION_OCCURRENCE_BLOCKS[rightBlockType].label;
+        const id = 'notification-logic-operator-' + index;
+        return '<div class="notification-logic-connector" data-notification-logic-connector data-left-block="' + h(leftBlockType) + '">' +
+            '<label for="' + id + '"><i class="bi bi-diagram-2" aria-hidden="true"></i> Combinar ocorrências</label>' +
+            '<select class="form-select" id="' + id + '" name="logicOperators" aria-label="Combinar ' + h(leftLabel) + ' e ' + h(rightLabel) + '">' +
+            '<option value="or"' + (operator === 'and' ? '' : ' selected') + '>OU · qualquer uma</option>' +
+            '<option value="and"' + (operator === 'and' ? ' selected' : '') + '>E · todas obrigatórias</option>' +
+            '</select><small>' + h(leftLabel) + ' ↔ ' + h(rightLabel) + '</small></div>';
+    }
+
+    const NOTIFICATION_DEMO_STEPS = [
+        {
+            title: 'Escolha uma ocorrência',
+            description: 'Primeiro, escolha o tipo de situação que deseja encontrar na grade.',
+            blocks: ['occurrence-consecutive']
+        },
+        {
+            title: 'Combine outra ocorrência com E',
+            description: 'Adicione uma segunda ocorrência. O conector E exige que as duas condições sejam encontradas.',
+            blocks: ['occurrence-consecutive', 'occurrence-daily-count'],
+            operator: 'and'
+        },
+        {
+            title: 'Adicione um filtro de curso',
+            description: 'Agora limite a regra às turmas do curso escolhido. Os filtros servem para todas as ocorrências.',
+            blocks: ['occurrence-consecutive', 'occurrence-daily-count', 'course'],
+            operator: 'and'
+        },
+        {
+            title: 'Defina a quantidade',
+            description: 'Configure o limite que dispara o aviso; neste exemplo, a partir de três aulas.',
+            blocks: ['occurrence-consecutive', 'occurrence-daily-count', 'course', 'count'],
+            operator: 'and'
+        },
+        {
+            title: 'Escolha a frequência',
+            description: 'Determine quando os pop-ups aparecem. Os detalhes continuam na Grade oficial.',
+            blocks: ['occurrence-consecutive', 'occurrence-daily-count', 'course', 'count', 'frequency'],
+            operator: 'and'
+        },
+        {
+            title: 'Configure a ação e finalize',
+            description: 'Personalize a mensagem e o destaque. A simulação não salva nenhuma regra.',
+            blocks: ['occurrence-consecutive', 'occurrence-daily-count', 'course', 'count', 'frequency', 'action'],
+            operator: 'and'
+        }
+    ];
+
+    function renderNotificationDemoBlock(blockType) {
+        const definition = NOTIFICATION_BLOCKS[blockType];
+        const examples = {
+            'occurrence-consecutive': ['Aulas consecutivas', 'Identifica sequências de aulas na mesma turma.'],
+            'occurrence-daily-count': ['Muitas aulas no dia', 'Conta aulas correspondentes por turma e dia.'],
+            course: ['Curso', '— Ensino Fundamental'],
+            count: ['Quantidade', 'Mínimo: 3 aulas · Máximo: sem limite'],
+            frequency: ['Frequência', 'Uma vez quando a ocorrência for detectada'],
+            action: ['Ação', 'Importante · “Verifique a distribuição das aulas.”']
+        };
+        const example = examples[blockType];
+        return '<article class="notification-builder-block notification-block-' + h(blockType) + ' notification-demo-block">' +
+            '<header class="notification-builder-block-header"><span class="notification-block-index"><i class="bi ' + h(definition.icon) + '" aria-hidden="true"></i></span>' +
+            '<div class="notification-block-title"><strong>' + h(example[0]) + '</strong><small>' + h(definition.help || 'Parte da regra') + '</small></div></header>' +
+            '<div class="notification-builder-block-fields"><span class="notification-demo-value">' + h(example[1]) + '</span></div></article>';
+    }
+
+    function updateNotificationDemo(stepIndex) {
+        const dialog = document.getElementById('notification-demo-dialog');
+        if (!dialog) throw new Error('A simulação da montagem não está disponível.');
+        notificationDemoStep = Math.max(0, Math.min(stepIndex, NOTIFICATION_DEMO_STEPS.length - 1));
+        const step = NOTIFICATION_DEMO_STEPS[notificationDemoStep];
+        const stage = dialog.querySelector('#notification-demo-stage');
+        const progress = dialog.querySelector('#notification-demo-progress');
+        const previousButton = dialog.querySelector('[data-action="previous-notification-demo"]');
+        const nextButton = dialog.querySelector('[data-notification-demo-next]');
+        if (!stage || !progress || !previousButton || !nextButton) {
+            throw new Error('A simulação da montagem está incompleta.');
+        }
+        let occurrenceIndex = 0;
+        const occurrences = step.blocks.filter(function (blockType) {
+            return Object.prototype.hasOwnProperty.call(NOTIFICATION_OCCURRENCE_BLOCKS, blockType);
+        });
+        stage.innerHTML = step.blocks.map(function (blockType) {
+            const markup = renderNotificationDemoBlock(blockType);
+            if (!Object.prototype.hasOwnProperty.call(NOTIFICATION_OCCURRENCE_BLOCKS, blockType)) return markup;
+            const index = occurrenceIndex;
+            occurrenceIndex += 1;
+            if (index >= occurrences.length - 1) return markup;
+            const left = NOTIFICATION_OCCURRENCE_BLOCKS[blockType].label;
+            const right = NOTIFICATION_OCCURRENCE_BLOCKS[occurrences[index + 1]].label;
+            return markup + '<div class="notification-demo-operator"><span>E</span><small>' + h(left) + ' e ' + h(right) + '</small></div>';
+        }).join('');
+        stage.insertAdjacentHTML('afterbegin', '<div class="notification-demo-step-copy"><span>ETAPA ' +
+            String(notificationDemoStep + 1).padStart(2, '0') + ' / ' + NOTIFICATION_DEMO_STEPS.length +
+            '</span><strong>' + h(step.title) + '</strong><p>' + h(step.description) + '</p></div>');
+        progress.textContent = String(notificationDemoStep + 1) + ' de ' + NOTIFICATION_DEMO_STEPS.length;
+        previousButton.disabled = notificationDemoStep === 0;
+        nextButton.innerHTML = notificationDemoStep === NOTIFICATION_DEMO_STEPS.length - 1
+            ? '<i class="bi bi-arrow-counterclockwise me-1" aria-hidden="true"></i>Recomeçar'
+            : 'Próxima etapa<i class="bi bi-arrow-right ms-1" aria-hidden="true"></i>';
+        nextButton.dataset.action = notificationDemoStep === NOTIFICATION_DEMO_STEPS.length - 1
+            ? 'restart-notification-demo'
+            : 'next-notification-demo';
+    }
+
+    function renderNotificationDemoDialog() {
+        return '<dialog class="notification-demo-dialog" id="notification-demo-dialog" aria-labelledby="notification-demo-title">' +
+            '<div class="notification-demo-heading"><div><span class="notification-section-kicker">PRÉVIA GUIADA</span>' +
+            '<h2 id="notification-demo-title"><i class="bi bi-play-circle-fill" aria-hidden="true"></i> Simulação de montagem</h2>' +
+            '<p>Veja como combinar ocorrências, filtros e controles em uma regra.</p></div>' +
+            '<button class="btn-close" type="button" data-action="close-notification-demo" aria-label="Fechar simulação"></button></div>' +
+            '<div id="notification-demo-stage" class="notification-demo-canvas" aria-live="polite"></div>' +
+            '<footer class="notification-demo-footer"><span id="notification-demo-progress"></span><div>' +
+            '<button class="btn btn-sm btn-outline-secondary" type="button" data-action="previous-notification-demo"><i class="bi bi-arrow-left me-1" aria-hidden="true"></i>Voltar</button>' +
+            '<button class="btn btn-sm btn-primary" type="button" data-notification-demo-next data-action="next-notification-demo">Próxima etapa<i class="bi bi-arrow-right ms-1" aria-hidden="true"></i></button>' +
+            '</div></footer></dialog>';
+    }
+
+    function notificationCanvasEmptyMarkup() {
+        return '<div class="notification-canvas-empty"><span><i class="bi bi-stars" aria-hidden="true"></i></span>' +
+            '<strong>Sua lousa está limpa</strong><p>Escolha uma peça ao lado ou arraste-a para cá para começar a montar sua regra.</p></div>';
+    }
+
+    function notificationRuleBlockOrder(rule) {
+        const optional = Object.keys(NOTIFICATION_BLOCKS);
+        let requested = Array.isArray(rule.blocks) ? rule.blocks.slice() : [];
+        requested = requested.map(function (blockType) {
+            return blockType === 'repeat' ? 'frequency' : blockType;
+        });
+        if (requested.includes('trigger')) {
+            requested[requested.indexOf('trigger')] = notificationOccurrenceBlockForType(rule.type);
+        }
+        if (requested.includes('schedule')) {
+            const index = requested.indexOf('schedule');
+            const configuredFilters = [
+                rule.dayOfWeek || (Array.isArray(rule.daysOfWeek) && rule.daysOfWeek.length) ? 'filter-day' : '',
+                rule.startAt ? 'filter-start' : '',
+                rule.endAt ? 'filter-end' : '',
+                rule.periods && rule.periods.length ? 'filter-period' : ''
+            ].filter(Boolean);
+            requested.splice.apply(requested, [index, 1].concat(configuredFilters.length
+                ? configuredFilters
+                : ['filter-day', 'filter-start', 'filter-end', 'filter-period']));
+        }
+        if (!Array.isArray(rule.blocks)) {
+            if (rule.id || rule.type) {
+                requested.push(notificationOccurrenceBlockForType(rule.type));
+                if (rule.professorId) requested.push('teacher');
+                if (rule.cursoId) requested.push('course');
+                if (rule.turmaId) requested.push('class');
+                if (rule.disciplinaId) requested.push('discipline');
+                if (rule.dayOfWeek || (Array.isArray(rule.daysOfWeek) && rule.daysOfWeek.length)) requested.push('filter-day');
+                if (rule.startAt) requested.push('filter-start');
+                if (rule.endAt) requested.push('filter-end');
+                if (rule.periods && rule.periods.length) requested.push('filter-period');
+                if (rule.coTeachingMode) requested.push('filter-co-teaching');
+                requested.push('count', 'frequency', 'action');
+            }
+        }
+        const blocks = requested.filter(function (type, index, list) {
+            return optional.includes(type) && list.indexOf(type) === index;
+        });
+        if (rule.id && !notificationOccurrenceTypesFromBlocks(blocks).length) {
+            blocks.unshift(notificationOccurrenceBlockForType(rule.type));
+        }
+        return blocks;
+    }
+
+    function renderNotificationBuilderBlock(blockType, rule, index) {
+        const current = rule || {};
+        const type = current.type || 'consecutive';
+        const definition = NOTIFICATION_BLOCKS[blockType] || {
+            label: blockType === 'count' ? 'Quantidade' : 'Ação',
+            icon: blockType === 'count' ? 'bi-123' : 'bi-bell'
+        };
+        let fields = '';
+        if (Object.prototype.hasOwnProperty.call(NOTIFICATION_OCCURRENCE_BLOCKS, blockType)) {
+            fields = '<div class="notification-occurrence-description"><i class="bi bi-lightning-charge-fill" aria-hidden="true"></i><span>' +
+                h(definition.help) + '</span></div>';
+        } else if (blockType === 'teacher') {
+            fields = '<label class="form-label" for="notification-rule-teacher">Professor</label><select class="form-select" id="notification-rule-teacher" name="professorId">' +
+                notificationSelectOptions(activeRecords(KEYS.professores, ['ativo', 'ativa']), current.professorId, 'Qualquer professor') + '</select>';
+        } else if (blockType === 'course') {
+            fields = '<label class="form-label" for="notification-rule-course">Curso</label><select class="form-select" id="notification-rule-course" name="cursoId">' +
+                notificationSelectOptions(activeRecords(KEYS.cursos, ['ativo', 'ativa']), current.cursoId, 'Qualquer curso') + '</select>';
+        } else if (blockType === 'class') {
+            fields = '<label class="form-label" for="notification-rule-class">Turma</label><select class="form-select" id="notification-rule-class" name="turmaId">' +
+                notificationSelectOptions(activeRecords(KEYS.turmas, ['ativa', 'ativo']), current.turmaId, 'Qualquer turma') + '</select>';
+        } else if (blockType === 'discipline') {
+            fields = '<label class="form-label" for="notification-rule-discipline">Disciplina</label><select class="form-select" id="notification-rule-discipline" name="disciplinaId">' +
+                notificationDisciplineSelectOptions(current.disciplinaId, 'Qualquer disciplina') + '</select>';
+        } else if (blockType === 'filter-day') {
+            const selectedDays = Array.isArray(current.daysOfWeek) && current.daysOfWeek.length
+                ? current.daysOfWeek
+                : (current.dayOfWeek ? [current.dayOfWeek] : []);
+            fields = '<fieldset class="notification-period-picker"><legend>Dias observados <small>Deixe sem seleção para todos.</small></legend>' +
+                DAYS.map(function (day) {
+                    return '<label class="notification-period-choice"><input type="checkbox" name="daysOfWeek" value="' + h(day) +
+                        '"' + (selectedDays.includes(day) ? ' checked' : '') + '><span>' + h(day) + '</span></label>';
+                }).join('') + '</fieldset>';
+        } else if (blockType === 'filter-start') {
+            fields = '<label class="form-label" for="notification-rule-start">Horário inicial</label><input class="form-control" type="time" id="notification-rule-start" name="startAt" value="' + h(current.startAt || '') + '">';
+        } else if (blockType === 'filter-end') {
+            fields = '<label class="form-label" for="notification-rule-end">Horário final</label><input class="form-control" type="time" id="notification-rule-end" name="endAt" value="' + h(current.endAt || '') + '">';
+        } else if (blockType === 'filter-period') {
+            const selectedPeriods = Array.isArray(current.periods) ? current.periods : [];
+            fields = '<fieldset class="notification-period-picker"><legend>Turnos observados</legend>' +
+                [['Manhã', 'bi-sunrise'], ['Tarde', 'bi-sun'], ['Noite', 'bi-moon-stars']].map(function (period) {
+                    const checked = selectedPeriods.includes(period[0]) ? ' checked' : '';
+                    return '<label class="notification-period-choice"><input type="checkbox" name="periods" value="' + period[0] + '"' + checked + '><span><i class="bi ' + period[1] + '" aria-hidden="true"></i>' + period[0] + '</span></label>';
+                }).join('') + '</fieldset>' +
+                (type === 'teacher-shifts'
+                    ? '<small class="notification-block-hint">Marque 2 ou 3 turnos; todos os selecionados serão exigidos.</small>'
+                    : '');
+        } else if (blockType === 'filter-co-teaching') {
+            fields = '<label class="form-label" for="notification-rule-co-teaching">Aulas observadas</label><select class="form-select" id="notification-rule-co-teaching" name="coTeachingMode">' +
+                '<option value=""' + (!current.coTeachingMode ? ' selected' : '') + '>Com ou sem co-docência</option>' +
+                '<option value="with"' + (current.coTeachingMode === 'with' ? ' selected' : '') + '>Somente aulas com co-docência</option>' +
+                '<option value="without"' + (current.coTeachingMode === 'without' ? ' selected' : '') + '>Somente aulas sem co-docência</option></select>';
+        } else if (blockType === 'not') {
+            const occurrenceTypes = notificationRuleOccurrenceTypes(current);
+            const occurrenceBlock = Object.keys(NOTIFICATION_OCCURRENCE_BLOCKS).find(function (key) {
+                return occurrenceTypes.length === 1 && NOTIFICATION_OCCURRENCE_BLOCKS[key].type === occurrenceTypes[0];
+            });
+            const occurrenceLabel = occurrenceBlock ? NOTIFICATION_OCCURRENCE_BLOCKS[occurrenceBlock].label : 'ocorrência selecionada';
+            fields = '<div class="notification-occurrence-description"><i class="bi bi-arrow-left-right" aria-hidden="true"></i>' +
+                '<span>Inverte <strong>' + h(occurrenceLabel) + '</strong>: a regra passa a alertar quando essa ocorrência não for verdadeira.</span></div>';
+        } else if (blockType === 'count') {
+            const occurrences = notificationRuleOccurrenceTypes(current);
+            const negated = Array.isArray(current.blocks) && current.blocks.includes('not') ||
+                Array.isArray(current.blockOrder) && current.blockOrder.includes('not');
+            const singleLessonThreshold = occurrences.length === 1 &&
+                (occurrences[0] === 'teacher-class' || (occurrences[0] === 'consecutive' && negated));
+            const minimumAllowed = singleLessonThreshold ? 1 : 2;
+            const defaultCount = Number(current.minimum ||
+                (occurrences.includes('discipline-gap') ? 2 : (singleLessonThreshold ? 1 : 3)));
+            const maximum = current.maximum == null ? '' : String(current.maximum);
+            const countCaptionByType = {
+                'teacher-shifts': 'turnos diferentes no mesmo dia',
+                'teacher-class': 'aulas do professor no período',
+                'daily-count': 'aulas por turma no mesmo dia',
+                'teacher-daily-count': 'aulas do professor no mesmo dia',
+                'teacher-overlap': 'aulas em conflito simultâneo',
+                'discipline-gap': 'aulas da disciplina separadas por intervalo',
+                consecutive: 'aulas consecutivas'
+            };
+            const countCaption = occurrences.length > 1
+                ? 'mínimo para cada ocorrência'
+                : negated
+                    ? 'limite da ocorrência invertida'
+                    : countCaptionByType[occurrences[0]] || 'aulas consecutivas';
+            fields = '<div class="notification-count-range"><div><label class="form-label" for="notification-rule-minimum">Mínimo</label>' +
+                '<input class="form-control" type="number" id="notification-rule-minimum" name="minimum" min="' + minimumAllowed + '" max="' +
+                (occurrences.includes('teacher-shifts') ? '3' : '12') + '" step="1" value="' + h(defaultCount) + '" required></div>' +
+                '<div><label class="form-label" for="notification-rule-maximum">Máximo <span>(opcional)</span></label>' +
+                '<input class="form-control" type="number" id="notification-rule-maximum" name="maximum" min="' + minimumAllowed + '" max="' +
+                (occurrences.includes('teacher-shifts') ? '3' : '12') + '" step="1" value="' + h(maximum) + '" placeholder="Sem limite"></div>' +
+                '<small id="notification-count-caption">' + countCaption + '</small></div>' +
+                '<small class="notification-block-hint">O intervalo vale para cada ocorrência encontrada.</small>';
+        } else if (blockType === 'frequency') {
+            const frequency = current.frequencyMode ||
+                (current.repeatMode === 'every-entry' ? 'grade-entry' : 'on-detection');
+            fields = '<label class="form-label" for="notification-rule-frequency">Exibir pop-up</label><select class="form-select" id="notification-rule-frequency" name="frequencyMode">' +
+                '<option value="on-detection"' + (frequency === 'on-detection' ? ' selected' : '') + '>Uma vez quando a ocorrência for detectada</option>' +
+                '<option value="grade-entry"' + (frequency === 'grade-entry' ? ' selected' : '') + '>Toda vez que abrir a Grade oficial</option>' +
+                '<option value="every-screen"' + (frequency === 'every-screen' ? ' selected' : '') + '>Em toda tela enquanto a ocorrência existir</option></select>' +
+                '<small class="notification-block-hint">Os detalhes continuam disponíveis na Grade oficial; esta opção controla apenas os pop-ups.</small>';
+        } else if (blockType === 'action') {
+            const negated = Array.isArray(current.blocks) && current.blocks.includes('not') ||
+                Array.isArray(current.blockOrder) && current.blockOrder.includes('not');
+            const negatedMessage = 'A condição contrária foi encontrada em {dia}: {professor}, {turma}, {disciplina}, {horario}.';
+            const legacyNegatedMessage = 'Atenção: {turma} tem aulas sem sequência consecutiva em {dia}; verifique {disciplina} às {horario}.';
+            const defaultMessages = {
+                'teacher-shifts': 'Atenção: {professor} está com aulas em {turnos} no mesmo dia ({dia}).',
+                'teacher-class': 'Aula encontrada para {professor} em {dia}: {horario} · {turma}.',
+                'teacher-daily-count': 'Atenção: {professor} tem {quantidade} aulas no mesmo dia ({dia}).',
+                'teacher-overlap': 'Atenção: {professor} tem {quantidade} aulas em conflito em {horario} ({dia}).',
+                'discipline-gap': 'Atenção: {disciplina} aparece mais de uma vez em {turma} no mesmo dia ({dia}), com um intervalo entre as aulas: {horario}.',
+                'daily-count': 'Atenção: {turma} tem {quantidade} aulas no mesmo dia ({dia}).',
+                consecutive: 'Atenção: {turma} tem {aulas} aulas consecutivas ({dia}).'
+            };
+            const savedMessage = !current.message || (negated && current.message === legacyNegatedMessage)
+                ? (negated ? negatedMessage : defaultMessages[type] || defaultMessages.consecutive)
+                : current.message;
+            fields = '<div class="row g-3"><div class="col-12"><label class="form-label" for="notification-rule-message">Mensagem da execução</label>' +
+                '<textarea class="form-control" id="notification-rule-message" name="message" rows="3" maxlength="220" required>' + h(savedMessage) + '</textarea>' +
+                '<small class="notification-block-hint">Personalize o texto. Campos: {professor}, {disciplina}, {turma}, {dia}, {turnos}, {aulas}, {horario}, {quantidade}.</small></div>' +
+                '<div class="col-sm-6"><label class="form-label" for="notification-rule-severity">Destaque</label><select class="form-select" id="notification-rule-severity" name="severity">' +
+                [['warning', 'Atenção'], ['danger', 'Importante'], ['info', 'Informativo']].map(function (item) {
+                    return '<option value="' + item[0] + '"' + (String(current.severity || 'warning') === item[0] ? ' selected' : '') + '>' + item[1] + '</option>';
+                }).join('') + '</select></div><div class="col-sm-6"><label class="form-label" for="notification-rule-delivery">Como executar</label><select class="form-select" id="notification-rule-delivery" name="delivery">' +
+                '<option value="toast"' + (String(current.action || 'toast') === 'toast' ? ' selected' : '') + '>Banner na grade + alerta destacado</option>' +
+                '<option value="banner"' + (String(current.action || '') === 'banner' ? ' selected' : '') + '>Somente banner dentro da grade</option></select></div></div>';
+        }
+        const canReorder = Object.prototype.hasOwnProperty.call(NOTIFICATION_OCCURRENCE_BLOCKS, blockType) ||
+            ['teacher', 'course', 'class', 'discipline', 'filter-day', 'filter-start', 'filter-end', 'filter-period', 'filter-co-teaching'].includes(blockType);
+        return '<article class="notification-builder-block notification-block-' + h(blockType) + '" data-notification-builder-block data-block-type="' + h(blockType) + '">' +
+            '<header class="notification-builder-block-header"><span class="notification-block-grip" draggable="' + String(canReorder) + '" data-notification-block-drag aria-label="' +
+            (canReorder ? 'Arrastar bloco' : 'Bloco em posição fixa') + '"><i class="bi bi-grip-vertical" aria-hidden="true"></i></span>' +
+            '<span class="notification-block-index">' + String(index + 1).padStart(2, '0') + '</span><span class="notification-block-icon"><i class="bi ' + definition.icon + '" aria-hidden="true"></i></span>' +
+            '<div class="notification-block-title"><strong>' + h(definition.label) + '</strong><small>' + (definition.help ? h(definition.help) : 'Parte da sua automação visual') + '</small></div>' +
+            '<button type="button" class="notification-block-remove" data-action="remove-notification-block" aria-label="Remover bloco ' + h(definition.label) + '" title="Remover bloco"><i class="bi bi-x-lg" aria-hidden="true"></i></button>' +
+            '</header><div class="notification-builder-block-fields">' + fields + '</div></article>';
+    }
+
+    function notificationBuilderReadiness(order, selectedPeriods, selectedDays) {
+        const occurrenceTypes = notificationOccurrenceTypesFromBlocks(order);
+        const teacherShiftsOnly = occurrenceTypes.length === 1 && occurrenceTypes[0] === 'teacher-shifts';
+        const periods = Array.isArray(selectedPeriods) ? selectedPeriods : [];
+        const days = Array.isArray(selectedDays) ? selectedDays : [];
+        const requirements = [
+            { label: 'Pelo menos 1 ocorrência', complete: occurrenceTypes.length > 0 }
+        ];
+        if (!teacherShiftsOnly || order.includes('count')) {
+            requirements.push({ label: 'Quantidade', complete: order.includes('count') });
+        }
+        if (teacherShiftsOnly && order.includes('filter-period')) {
+            requirements.push({ label: 'Selecione 2 ou mais turnos', complete: periods.length >= 2 });
+        }
+        if (order.includes('not')) {
+            requirements.push({
+                label: 'Uma ocorrência para aplicar o Não',
+                complete: occurrenceTypes.length === 1
+            });
+            if (occurrenceTypes.length === 1 && occurrenceTypes[0] === 'teacher-class') {
+                requirements.push({ label: 'Selecione ao menos 1 dia', complete: order.includes('filter-day') && days.length > 0 });
+            }
+        }
+        requirements.push({ label: 'Ação', complete: order.includes('action') });
+        const complete = requirements.every(function (requirement) { return requirement.complete; });
+        return {
+            complete: complete,
+            markup: '<div class="notification-builder-readiness' +
+                (complete ? ' is-complete' : '') +
+                '" role="status" aria-label="Etapas obrigatórias" aria-live="polite">' +
+                requirements.map(function (requirement) {
+                    return '<span class="notification-builder-requirement' + (requirement.complete ? ' is-ready' : '') + '">' +
+                        '<i class="bi ' + (requirement.complete ? 'bi-check-circle-fill' : 'bi-circle') + '" aria-hidden="true"></i>' +
+                        requirement.label + '</span>';
+                }).join('') + '</div>'
+        };
+    }
+
+    function notificationDefaultRuleTitle(rules) {
+        const titles = new Set((rules || []).map(function (item) {
+            return String(item.title || '').trim().toLowerCase();
+        }));
+        let sequence = 1;
+        while (titles.has(('Automação ' + sequence).toLowerCase())) sequence += 1;
+        return 'Automação ' + sequence;
+    }
+
+    function renderNotificationRuleForm(rule, rules) {
+        const current = rule || {};
+        const type = notificationRuleOccurrenceTypes(current)[0];
+        let blocks = notificationRuleBlockOrder(current);
+        const occurrenceTypes = notificationOccurrenceTypesFromBlocks(blocks);
+        const teacherShiftsOnly = occurrenceTypes.length === 1 && occurrenceTypes[0] === 'teacher-shifts';
+        const implicitShiftMinimum = Number(current.minimum || 2);
+        if (teacherShiftsOnly) blocks = blocks.filter(function (blockType) { return blockType !== 'count'; });
+        const readiness = notificationBuilderReadiness(blocks, current.periods, current.daysOfWeek);
+        const occurrenceBlocks = blocks.filter(function (blockType) {
+            return Object.prototype.hasOwnProperty.call(NOTIFICATION_OCCURRENCE_BLOCKS, blockType);
+        });
+        const logicOperators = notificationRuleLogicOperators(current, occurrenceBlocks.length);
+        let occurrenceIndex = 0;
+        function renderPalettePiece(blockType) {
+            const definition = NOTIFICATION_BLOCKS[blockType];
+            const exists = blocks.includes(blockType);
+            const hidden = blockType === 'count' && teacherShiftsOnly && !exists ||
+                blockType === 'not' && occurrenceTypes.length !== 1 && !exists;
+            return '<button class="notification-palette-piece' + (exists ? ' is-added' : '') + '" type="button" data-action="add-notification-block" data-block-type="' + blockType +
+                '" draggable="' + String(!exists) + '"' + (exists ? ' disabled' : '') + (hidden ? ' hidden' : '') +
+                ' aria-label="' + (exists ? 'Bloco ' + definition.label + ' adicionado' : 'Adicionar bloco ' + definition.label + '; também pode arrastar para a bancada') + '">' +
+                '<span class="notification-palette-icon"><i class="bi ' + definition.icon + '" aria-hidden="true"></i></span><span><strong>' + definition.label + '</strong><small>' + definition.help + '</small></span>' +
+                '<i class="bi ' + (exists ? 'bi-check2' : 'bi-plus-lg') + ' notification-palette-add" aria-hidden="true"></i></button>';
+        }
+        const occurrencePalette = Object.keys(NOTIFICATION_OCCURRENCE_BLOCKS).map(renderPalettePiece).join('');
+        const filterBlocks = Object.keys(NOTIFICATION_BLOCKS).filter(function (blockType) {
+            return !Object.prototype.hasOwnProperty.call(NOTIFICATION_OCCURRENCE_BLOCKS, blockType) &&
+                !['not', 'count', 'frequency', 'action'].includes(blockType);
+        });
+        const filterPalette = filterBlocks.map(renderPalettePiece).join('');
+        const controlPalette = ['not', 'count', 'frequency', 'action'].map(renderPalettePiece).join('');
+        const blocksMarkup = blocks.map(function (blockType, index) {
+            const markup = renderNotificationBuilderBlock(blockType, current, index);
+            if (!Object.prototype.hasOwnProperty.call(NOTIFICATION_OCCURRENCE_BLOCKS, blockType)) return markup;
+            const connectorIndex = occurrenceIndex;
+            occurrenceIndex += 1;
+            if (connectorIndex >= occurrenceBlocks.length - 1) return markup;
+            return markup + renderNotificationLogicConnector(
+                logicOperators[connectorIndex],
+                connectorIndex,
+                blockType,
+                occurrenceBlocks[connectorIndex + 1]
+            );
+        }).join('');
+        const canvasClass = 'notification-block-canvas' + (blocks.length ? '' : ' is-empty');
+        const canvasHint = blocks.length
+            ? '<div class="notification-canvas-drop-hint"><i class="bi bi-plus-circle" aria-hidden="true"></i> Solte aqui para adicionar um bloco</div>'
+            : notificationCanvasEmptyMarkup();
+        return '<form id="notification-rule-form" class="notification-builder">' +
+            '<input type="hidden" name="ruleId" value="' + h(current.id || '') + '">' +
+            '<input type="hidden" name="implicitShiftMinimum" value="' + h(implicitShiftMinimum) + '">' +
+            '<div class="notification-builder-heading"><span class="notification-builder-icon"><i class="bi bi-magic" aria-hidden="true"></i></span>' +
+            '<div><strong>' + (current.id ? 'Editar automação' : 'Montar sua automação') + '</strong><p>Monte o fluxo de cima para baixo: ocorrência, filtros, quantidade, frequência e ação. Cada bloco ocupa uma etapa da lousa.</p></div></div>' +
+            '<div class="row g-3 mb-3"><div class="col-md-7"><label class="form-label" for="notification-rule-title">Nome da automação</label>' +
+            '<input class="form-control" id="notification-rule-title" name="title" maxlength="70" required value="' + h(current.title || notificationDefaultRuleTitle(rules)) + '" placeholder="Ex.: Evitar três aulas seguidas"></div>' +
+            '<div class="col-md-5 d-flex align-items-end"><div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="notification-rule-enabled" name="enabled"' +
+            (current.enabled === false ? '' : ' checked') + '><label class="form-check-label" for="notification-rule-enabled">Automação ativa</label></div></div></div>' +
+            '<div class="notification-block-builder"><aside class="notification-block-palette"><div class="notification-palette-heading"><span>PEÇAS</span><strong>Monte sua regra visual</strong><small>Entre as ocorrências, escolha OU para aceitar qualquer uma ou E para exigir todas.</small></div>' +
+            '<div class="notification-palette-list"><div class="notification-palette-group"><span>OCORRÊNCIAS</span>' + occurrencePalette + '</div>' +
+            '<div class="notification-palette-group"><span>FILTROS</span>' + filterPalette + '</div><div class="notification-palette-group"><span>CONTROLES</span>' + controlPalette + '</div></div>' +
+            '<div class="notification-palette-note"><i class="bi bi-lightbulb" aria-hidden="true"></i><span>Exemplo: adicione “Professor tem aula”, selecione o docente e a quinta-feira, deixe Quantidade em 1 e configure o aviso.</span></div></aside>' +
+            '<section class="notification-block-workspace" aria-label="Bancada de montagem"><div class="notification-workspace-heading"><div class="notification-workspace-title"><span class="notification-section-kicker">FLUXO DA REGRA</span>' +
+            '<div class="notification-workspace-flow"><strong>SE <i class="bi bi-arrow-right" aria-hidden="true"></i> ENTÃO</strong><button class="btn btn-primary btn-sm notification-workspace-flow-save" type="submit"' +
+            (readiness.complete ? '' : ' hidden') + '><i class="bi bi-play-fill me-1" aria-hidden="true"></i>Salvar automação</button></div></div>' +
+            '<span class="notification-workspace-pill"><i class="bi bi-cursor" aria-hidden="true"></i> encaixe visual</span></div>' +
+            '<input type="hidden" name="blockOrder" id="notification-block-order" value="' + h(JSON.stringify(blocks)) + '">' +
+            '<div class="' + canvasClass + '" id="notification-block-list" aria-label="Blocos da automação">' + readiness.markup + blocksMarkup + canvasHint + '</div></section></div>' +
+            '<div class="notification-builder-footer"><small><i class="bi bi-shield-check me-1" aria-hidden="true"></i>Execução local, somente nesta grade e neste semestre.</small>' +
+            (current.id ? '<button class="btn btn-outline-secondary" type="button" data-action="cancel-notification-edit">Cancelar</button>' : '') + '</div></form>';
+    }
+
+    function notificationBuilderOrder(form) {
+        const orderField = form && form.querySelector('#notification-block-order');
+        if (!orderField) throw new Error('A bancada de automação não está disponível.');
+        let order;
+        try {
+            order = JSON.parse(orderField.value);
+        } catch (error) {
+            throw new Error('A sequência de blocos da automação está inválida.');
+        }
+        const valid = Object.keys(NOTIFICATION_BLOCKS);
+        if (!Array.isArray(order) || order.some(function (type) { return !valid.includes(type); }) ||
+            order.some(function (type, index) { return order.indexOf(type) !== index; })) {
+            throw new Error('A sequência de blocos da automação está inválida.');
+        }
+        return order;
+    }
+
+    function syncNotificationBuilder(form) {
+        const list = form && form.querySelector('#notification-block-list');
+        if (!list) return;
+        const currentBlocks = Array.from(list.querySelectorAll(':scope > [data-notification-builder-block]'));
+        const currentOrder = currentBlocks.map(function (block) { return block.dataset.blockType; });
+        const currentOccurrences = notificationOccurrenceTypesFromBlocks(currentOrder);
+        if (currentOccurrences.length === 1 && currentOccurrences[0] === 'teacher-shifts') {
+            const countBlock = list.querySelector(':scope > [data-block-type="count"]');
+            if (countBlock) {
+                const countField = countBlock.querySelector('#notification-rule-minimum');
+                const implicitMinimum = form.elements.namedItem('implicitShiftMinimum');
+                if (countField && implicitMinimum) implicitMinimum.value = countField.value;
+                countBlock.remove();
+            }
+        }
+        const blocks = Array.from(list.querySelectorAll(':scope > [data-notification-builder-block]'));
+        const order = blocks.map(function (block) { return block.dataset.blockType; });
+        const operatorsByLeftBlock = new Map();
+        list.querySelectorAll('.notification-logic-connector').forEach(function (connector) {
+            const field = connector.querySelector('select[name="logicOperators"]');
+            if (connector.dataset.leftBlock && field) operatorsByLeftBlock.set(connector.dataset.leftBlock, field.value);
+            connector.remove();
+        });
+        const occurrenceBlocks = blocks.filter(function (block) {
+            return Object.prototype.hasOwnProperty.call(NOTIFICATION_OCCURRENCE_BLOCKS, block.dataset.blockType);
+        });
+        occurrenceBlocks.forEach(function (block, index) {
+            if (index >= occurrenceBlocks.length - 1) return;
+            const leftBlockType = block.dataset.blockType;
+            block.insertAdjacentHTML('afterend', renderNotificationLogicConnector(
+                operatorsByLeftBlock.get(leftBlockType),
+                index,
+                leftBlockType,
+                occurrenceBlocks[index + 1].dataset.blockType
+            ));
+        });
+        const orderField = form.querySelector('#notification-block-order');
+        if (orderField) orderField.value = JSON.stringify(order);
+        const emptyState = list.querySelector('.notification-canvas-empty');
+        if (blocks.length) {
+            list.classList.remove('is-empty');
+            if (emptyState) emptyState.remove();
+        } else {
+            list.classList.add('is-empty');
+            if (!emptyState) {
+                const readiness = list.querySelector('.notification-builder-readiness');
+                if (readiness) readiness.insertAdjacentHTML('afterend', notificationCanvasEmptyMarkup());
+                else list.insertAdjacentHTML('afterbegin', notificationCanvasEmptyMarkup());
+            }
+        }
+        blocks.forEach(function (block, index) {
+            const indexLabel = block.querySelector('.notification-block-index');
+            if (indexLabel) indexLabel.textContent = String(index + 1).padStart(2, '0');
+        });
+        const occurrenceTypes = notificationOccurrenceTypesFromBlocks(order);
+        form.querySelectorAll('[data-action="add-notification-block"]').forEach(function (button) {
+            const exists = order.includes(button.dataset.blockType);
+            button.disabled = exists;
+            if (button.dataset.blockType === 'not') {
+                button.hidden = !exists && occurrenceTypes.length !== 1;
+            }
+            button.draggable = !exists;
+            button.classList.toggle('is-added', exists);
+            const icon = button.querySelector('.notification-palette-add');
+            if (icon) icon.className = 'bi ' + (exists ? 'bi-check2' : 'bi-plus-lg') + ' notification-palette-add';
+        });
+        const teacherShiftsOnly = occurrenceTypes.length === 1 && occurrenceTypes[0] === 'teacher-shifts';
+        const countPalettePiece = form.querySelector('[data-action="add-notification-block"][data-block-type="count"]');
+        if (countPalettePiece) countPalettePiece.hidden = teacherShiftsOnly && !order.includes('count');
+        const selectedPeriods = Array.from(form.querySelectorAll('input[name="periods"]:checked')).map(function (input) {
+            return input.value;
+        });
+        const selectedDays = Array.from(form.querySelectorAll('input[name="daysOfWeek"]:checked')).map(function (input) {
+            return input.value;
+        });
+        const readiness = notificationBuilderReadiness(order, selectedPeriods, selectedDays);
+        const readinessElement = list.querySelector('.notification-builder-readiness');
+        if (readinessElement) readinessElement.outerHTML = readiness.markup;
+        const saveButton = form.querySelector('.notification-workspace-flow-save');
+        if (saveButton) saveButton.hidden = !readiness.complete;
+        syncNotificationBuilderOccurrenceOptions(form);
+    }
+
+    function addNotificationBlock(blockType, beforeBlock) {
+        const form = document.getElementById('notification-rule-form');
+        const list = form && form.querySelector('#notification-block-list');
+        if (!form || !list || !Object.prototype.hasOwnProperty.call(NOTIFICATION_BLOCKS, blockType)) {
+            throw new Error('Não foi possível adicionar esse bloco à automação.');
+        }
+        if (list.querySelector('[data-block-type="' + blockType + '"]')) {
+            notify('Esse bloco já está na bancada.', 'info');
+            return;
+        }
+        const currentOrder = notificationBuilderOrder(form);
+        const current = {
+            type: notificationPrimaryTypeFromBlocks(currentOrder),
+            frequencyMode: form.elements.namedItem('frequencyMode')
+                ? form.elements.namedItem('frequencyMode').value
+                : 'every-screen',
+            blocks: currentOrder.concat(blockType)
+        };
+        const minimumField = form.elements.namedItem('minimum');
+        const negativeConsecutive = current.blocks.includes('not') && current.type === 'consecutive';
+        current.minimum = Number(minimumField
+            ? minimumField.value
+            : current.type === 'teacher-class' || negativeConsecutive ? 1 : current.type === 'discipline-gap' ? 2 : 3);
+        const maximumField = form.elements.namedItem('maximum');
+        current.maximum = maximumField ? maximumField.value : '';
+        const coTeachingField = form.elements.namedItem('coTeachingMode');
+        current.coTeachingMode = coTeachingField ? coTeachingField.value : '';
+        const courseField = form.elements.namedItem('cursoId');
+        current.cursoId = courseField ? courseField.value : '';
+        const html = renderNotificationBuilderBlock(blockType, current, 0);
+        if (beforeBlock && beforeBlock.parentElement === list && isNotificationMovableBlock(beforeBlock.dataset.blockType) &&
+            notificationBlockPriority(blockType) <= notificationBlockPriority(beforeBlock.dataset.blockType)) {
+            beforeBlock.insertAdjacentHTML('beforebegin', html);
+        }
+        else {
+            const priority = notificationBlockPriority(blockType);
+            const nextBlock = Array.from(list.querySelectorAll(':scope > [data-notification-builder-block]')).find(function (block) {
+                return notificationBlockPriority(block.dataset.blockType) > priority;
+            });
+            if (nextBlock) nextBlock.insertAdjacentHTML('beforebegin', html);
+            else list.insertAdjacentHTML('beforeend', html);
+        }
+        syncNotificationBuilder(form);
+        const added = list.querySelector('[data-block-type="' + blockType + '"]');
+        if (added) {
+            added.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            const field = added.querySelector('select, input, textarea');
+            if (field) field.focus({ preventScroll: true });
+        }
+    }
+
+    function removeNotificationBlock(button) {
+        const block = button.closest('[data-notification-builder-block]');
+        if (!block) throw new Error('O bloco da automação não está disponível.');
+        const form = block.closest('#notification-rule-form');
+        block.remove();
+        syncNotificationBuilder(form);
+    }
+
+    function isNotificationMovableBlock(blockType) {
+        return Object.prototype.hasOwnProperty.call(NOTIFICATION_OCCURRENCE_BLOCKS, blockType) ||
+            ['teacher', 'course', 'class', 'discipline', 'filter-day', 'filter-start', 'filter-end', 'filter-period', 'filter-co-teaching'].includes(blockType);
+    }
+
+    function notificationBlockPriority(blockType) {
+        if (Object.prototype.hasOwnProperty.call(NOTIFICATION_OCCURRENCE_BLOCKS, blockType)) return 0;
+        if (isNotificationMovableBlock(blockType)) return 1;
+        if (blockType === 'not') return 2;
+        if (blockType === 'count') return 3;
+        if (blockType === 'frequency') return 4;
+        if (blockType === 'action') return 5;
+        return 6;
+    }
+
+    function moveNotificationBuilderBlock(dragged, target, position) {
+        const form = document.getElementById('notification-rule-form');
+        const list = form && form.querySelector('#notification-block-list');
+        if (!list || !dragged || dragged.parentElement !== list) return;
+        if (!isNotificationMovableBlock(dragged.dataset.blockType)) return;
+        if (target && target.parentElement === list && isNotificationMovableBlock(target.dataset.blockType) && target !== dragged) {
+            if (position === 'after') target.insertAdjacentElement('afterend', dragged);
+            else target.insertAdjacentElement('beforebegin', dragged);
+        } else {
+            const countBlock = list.querySelector('[data-block-type="count"]');
+            if (countBlock) countBlock.insertAdjacentElement('beforebegin', dragged);
+        }
+        syncNotificationBuilder(form);
+    }
+
+    function syncNotificationBuilderOccurrenceOptions(form) {
+        const order = notificationBuilderOrder(form);
+        const occurrenceTypes = notificationOccurrenceTypesFromBlocks(order);
+        const primaryType = occurrenceTypes[0];
+        const count = form.querySelector('#notification-rule-minimum');
+        const caption = form.querySelector('#notification-count-caption');
+        const negated = order.includes('not');
+        if (count) {
+            count.max = occurrenceTypes.includes('teacher-shifts') ? '3' : '12';
+            count.min = occurrenceTypes.length === 1 &&
+                (primaryType === 'teacher-class' || (primaryType === 'consecutive' && negated)) ? '1' : '2';
+            const value = Number(count.value || 3);
+            if (value > Number(count.max)) count.value = count.max;
+            if (value < Number(count.min)) count.value = count.min;
+            const maximum = form.querySelector('#notification-rule-maximum');
+            if (maximum) {
+                maximum.max = count.max;
+                maximum.min = count.min;
+                if (maximum.value && Number(maximum.value) > Number(maximum.max)) maximum.value = maximum.max;
+            }
+        }
+        if (caption) caption.textContent = occurrenceTypes.length > 1
+            ? 'mínimo em cada padrão'
+            : negated
+                ? 'limite da ocorrência invertida'
+            : primaryType === 'teacher-shifts'
+                ? 'turnos diferentes no mesmo dia'
+                : primaryType === 'teacher-class'
+                    ? 'aulas do professor no período'
+                : primaryType === 'daily-count'
+                    ? 'aulas por turma no mesmo dia'
+                    : primaryType === 'teacher-daily-count'
+                        ? 'aulas do professor no mesmo dia'
+                    : primaryType === 'teacher-overlap'
+                        ? 'aulas em conflito simultâneo'
+                    : primaryType === 'discipline-gap'
+                        ? 'aulas da disciplina separadas por intervalo'
+                    : 'aulas consecutivas';
+        const message = form.querySelector('#notification-rule-message');
+        const shiftTemplate = 'Atenção: {professor} está com aulas em {turnos} no mesmo dia ({dia}).';
+        const consecutiveTemplate = 'Atenção: {turma} tem {aulas} aulas consecutivas ({dia}).';
+        const dailyCountTemplate = 'Atenção: {turma} tem {quantidade} aulas no mesmo dia ({dia}).';
+        const teacherDailyCountTemplate = 'Atenção: {professor} tem {quantidade} aulas no mesmo dia ({dia}).';
+        const teacherOverlapTemplate = 'Atenção: {professor} tem {quantidade} aulas em conflito em {horario} ({dia}).';
+        const teacherClassTemplate = 'Aula encontrada para {professor} em {dia}: {horario} · {turma}.';
+        const disciplineGapTemplate = 'Atenção: {disciplina} aparece mais de uma vez em {turma} no mesmo dia ({dia}), com um intervalo entre as aulas: {horario}.';
+        const negatedTemplate = 'A condição contrária foi encontrada em {dia}: {professor}, {turma}, {disciplina}, {horario}.';
+        const legacyNegatedTemplate = 'Atenção: {turma} tem aulas sem sequência consecutiva em {dia}; verifique {disciplina} às {horario}.';
+        if (message && [shiftTemplate, consecutiveTemplate, negatedTemplate, legacyNegatedTemplate, dailyCountTemplate, teacherDailyCountTemplate, teacherOverlapTemplate, teacherClassTemplate, disciplineGapTemplate].includes(message.value)) {
+            message.value = negated
+                ? negatedTemplate
+                : primaryType === 'teacher-shifts'
+                ? shiftTemplate
+                : primaryType === 'teacher-class' ? teacherClassTemplate
+                : primaryType === 'daily-count' ? dailyCountTemplate
+                : primaryType === 'teacher-daily-count' ? teacherDailyCountTemplate
+                : primaryType === 'teacher-overlap' ? teacherOverlapTemplate
+                : primaryType === 'discipline-gap' ? disciplineGapTemplate
+                : consecutiveTemplate;
+        }
+    }
+
+    function renderNotificationIncident(incident) {
+        const severity = ['danger', 'warning', 'info'].includes(incident.severity) ? incident.severity : 'warning';
+        const severityLabel = severity === 'danger' ? 'Importante' : severity === 'info' ? 'Informativo' : 'Atenção';
+        const icon = severity === 'danger' ? 'bi-exclamation-octagon-fill' : severity === 'info' ? 'bi-info-circle-fill' : 'bi-exclamation-triangle-fill';
+        const occurrenceBlock = Object.keys(NOTIFICATION_OCCURRENCE_BLOCKS).find(function (block) {
+            return NOTIFICATION_OCCURRENCE_BLOCKS[block].type === incident.occurrenceType;
+        });
+        const occurrenceLabel = occurrenceBlock ? NOTIFICATION_OCCURRENCE_BLOCKS[occurrenceBlock].label : 'Ocorrência';
+        return '<article class="notification-incident notification-incident-' + severity + '">' +
+            '<span class="notification-incident-icon"><i class="bi ' + icon + '" aria-hidden="true"></i></span>' +
+            '<div class="notification-incident-body"><div class="notification-incident-topline"><div class="notification-incident-title">' +
+            '<span class="notification-incident-type">' + h(occurrenceLabel) + '</span><strong>' + h(incident.title || 'Regra de notificação') + '</strong></div>' +
+            '<span class="notification-incident-severity">' + severityLabel + '</span></div>' +
+            '<p>' + h(incident.message) + '</p><div class="notification-incident-context"><i class="bi bi-geo-alt" aria-hidden="true"></i>' +
+            '<span>' + h(incident.context || 'Confira os detalhes na grade abaixo.') + '</span></div></div></article>';
+    }
+
+    function syncTopbarNotificationCount() {
+        const link = document.getElementById('topbar-notifications-link');
+        const badge = document.getElementById('topbar-notification-count');
+        if (!link || !badge) return;
+        try {
+            const semester = getSemester();
+            const state = readSimulation(semester);
+            const assignments = getCurrentGradeAssignments(state.assignments || [], semester);
+            const count = getNotificationIncidents(assignments, semester, state.specialSlots).length;
+            badge.textContent = String(count);
+            badge.hidden = count === 0;
+            badge.removeAttribute('data-error');
+            link.setAttribute('aria-label', count
+                ? 'Abrir Grade oficial: ' + count + ' ocorrência' + (count === 1 ? '' : 's') + ' atual' + (count === 1 ? '' : 'is')
+                : 'Abrir Grade oficial');
+            link.title = count
+                ? count + ' ocorrência' + (count === 1 ? '' : 's') + ' na Grade oficial'
+                : 'Alertas da Grade oficial';
+        } catch (error) {
+            console.error('Falha ao atualizar o contador de notificações:', error);
+            badge.textContent = '!';
+            badge.hidden = false;
+            badge.dataset.error = 'true';
+            link.setAttribute('aria-label', 'Não foi possível verificar os alertas da Grade oficial');
+            link.title = 'Não foi possível verificar os alertas da Grade oficial';
+        }
+    }
+
+    function renderNotificationAlerts(assignments, semester, specialSlots) {
+        const incidents = getNotificationIncidents(assignments, semester, specialSlots);
+        if (!incidents.length) return '';
+        const severityCounts = incidents.reduce(function (counts, incident) {
+            const severity = ['danger', 'warning', 'info'].includes(incident.severity) ? incident.severity : 'warning';
+            counts[severity] += 1;
+            return counts;
+        }, { danger: 0, warning: 0, info: 0 });
+        const severitySummary = [
+            severityCounts.danger ? severityCounts.danger + ' alerta' + (severityCounts.danger === 1 ? '' : 's') + ' importante' + (severityCounts.danger === 1 ? '' : 's') : '',
+            severityCounts.warning ? severityCounts.warning + ' de atenção' : '',
+            severityCounts.info ? severityCounts.info + ' aviso' + (severityCounts.info === 1 ? '' : 's') + ' informativo' + (severityCounts.info === 1 ? '' : 's') : ''
+        ].filter(Boolean).join(' · ');
+        const incidentCountLabel = incidents.length === 1
+            ? '1 situação para revisar'
+            : incidents.length + ' situações para revisar';
+        const collapsed = gradeNotificationsCollapsed;
+        return '<section class="notification-grade-alerts" aria-labelledby="notification-grade-alerts-title"><div class="notification-grade-alerts-heading">' +
+            '<div class="notification-grade-alerts-title"><img class="notification-grade-alerts-mascot" src="assets/img/coruja.png" alt="" aria-hidden="true"><div><strong id="notification-grade-alerts-title">' +
+            incidentCountLabel + '</strong><small>Encontradas pelas regras ativas · Semestre ' +
+            h(semester) + '</small></div></div><div class="notification-grade-alerts-actions"><span>' + h(severitySummary) + '</span>' +
+            '<a href="#/notificacoes">Gerenciar regras <i class="bi bi-arrow-up-right" aria-hidden="true"></i></a>' +
+            '<button class="btn btn-sm btn-outline-secondary no-print" type="button" data-action="toggle-grade-notifications" aria-controls="notification-grade-alerts-content" aria-expanded="' +
+            String(!collapsed) + '" aria-label="' + (collapsed ? 'Expandir alertas' : 'Recolher alertas') + '">' +
+            '<i class="bi ' + (collapsed ? 'bi-chevron-down' : 'bi-chevron-up') + ' me-1" aria-hidden="true"></i>' +
+            (collapsed ? 'Expandir alertas' : 'Recolher alertas') + '</button></div></div>' +
+            '<div id="notification-grade-alerts-content" class="notification-grade-alerts-content"' + (collapsed ? ' hidden' : '') + '>' +
+            incidents.map(renderNotificationIncident).join('') + '</div>' +
+            '</section>';
+    }
+
+    function renderGlobalNotificationPopups(route) {
+        const semester = getSemester();
+        let incidents;
+        let rulesById;
+        try {
+            const state = readSimulation(semester);
+            incidents = getNotificationIncidents(
+                getCurrentGradeAssignments(state.assignments || [], semester),
+                semester,
+                state.specialSlots
+            );
+            rulesById = new Map(readNotificationRules(semester).map(function (rule) {
+                return [String(rule.id), rule];
+            }));
+        } catch (error) {
+            console.error('Falha ao preparar os pop-ups das notificações:', error);
+            return;
+        }
+        const currentIds = incidents.map(function (incident) { return incident.id; });
+        const previousIds = new Set(lastScreenNotificationFingerprint ? lastScreenNotificationFingerprint.split('||') : []);
+        const routeChanged = route !== lastRenderedRoute;
+        const activeToasts = incidents.filter(function (incident) { return incident.action !== 'banner'; });
+        const toShow = activeToasts.filter(function (incident) {
+            const frequency = notificationFrequencyMode(rulesById.get(String(incident.ruleId)) || {});
+            const newlyDetected = !previousIds.has(incident.id);
+            if (frequency === 'on-detection') return newlyDetected;
+            if (frequency === 'grade-entry') return routeChanged && route === 'grade';
+            return newlyDetected || routeChanged;
+        });
+        lastScreenNotificationFingerprint = currentIds.sort().join('||');
+        lastRenderedRoute = route;
+        if (!toShow.length) return;
+        const details = toShow.slice(0, 2).map(function (incident) {
+            return (incident.title ? incident.title + ': ' : '') + incident.message;
+        });
+        if (toShow.length > details.length) details.push('e mais ' + (toShow.length - details.length));
+        const message = toShow.length + (toShow.length === 1 ? ' notificação encontrada. ' : ' notificações encontradas. ') +
+            details.join(' · ');
+        const severity = toShow.some(function (incident) { return incident.severity === 'danger'; })
+            ? 'danger'
+            : toShow.some(function (incident) { return incident.severity === 'warning'; }) ? 'warning' : 'info';
+        window.setTimeout(function () { notify(message, severity, true); }, 0);
+    }
+
+    function renderNotifications() {
+        const semester = getSemester();
+        const rules = readNotificationRules(semester);
+        const editingRule = notificationEditingId
+            ? rules.find(function (rule) { return String(rule.id) === String(notificationEditingId); })
+            : null;
+        if (notificationEditingId && !editingRule) notificationEditingId = '';
+        const activeCount = rules.filter(function (rule) { return rule.enabled !== false; }).length;
+        const rulesMarkup = rules.length ? rules.map(function (rule) {
+            const occurrenceTypes = notificationRuleOccurrenceTypes(rule);
+            const logicOperators = notificationRuleLogicOperators(rule, occurrenceTypes.length);
+            const typeLabel = occurrenceTypes.map(function (type, index) {
+                const block = Object.keys(NOTIFICATION_OCCURRENCE_BLOCKS).find(function (key) {
+                    return NOTIFICATION_OCCURRENCE_BLOCKS[key].type === type;
+                });
+                const connector = index ? (logicOperators[index - 1] === 'and' ? ' E ' : ' OU ') : '';
+                return connector + NOTIFICATION_OCCURRENCE_BLOCKS[block].label;
+            }).join('');
+            const countUnitByType = {
+                'teacher-shifts': 'turnos distintos',
+                'daily-count': 'aulas no mesmo dia',
+                'teacher-daily-count': 'aulas do professor no dia',
+                'teacher-class': 'aulas encontradas no período',
+                'teacher-overlap': 'aulas simultâneas',
+                'discipline-gap': 'aulas da disciplina com intervalo',
+                consecutive: 'aulas seguidas'
+            };
+            const countUnit = occurrenceTypes.length > 1
+                ? 'itens para cada padrão'
+                : countUnitByType[occurrenceTypes[0]] || 'aulas seguidas';
+            const selectedDays = Array.isArray(rule.daysOfWeek) && rule.daysOfWeek.length
+                ? rule.daysOfWeek
+                : (rule.dayOfWeek ? [rule.dayOfWeek] : []);
+            const filters = [
+                rule.cursoId ? h(nameById(KEYS.cursos, rule.cursoId, 'Curso')) : '',
+                rule.turmaId ? h(nameById(KEYS.turmas, rule.turmaId, 'Turma')) : '',
+                rule.disciplinaId ? h(nameById(KEYS.disciplinas, rule.disciplinaId, 'Disciplina')) : '',
+                rule.professorId ? h(nameById(KEYS.professores, rule.professorId, 'Professor')) : '',
+                selectedDays.length ? h(selectedDays.map(notificationWeekdayLabel).join(', ')) : '',
+                rule.startAt ? 'a partir de ' + h(rule.startAt) : '',
+                rule.endAt ? 'até ' + h(rule.endAt) : '',
+                rule.periods && rule.periods.length ? h(rule.periods.join(', ')) : '',
+                rule.coTeachingMode === 'with' ? 'somente co-docência' :
+                    rule.coTeachingMode === 'without' ? 'sem co-docência' : ''
+            ].filter(Boolean);
+            const minimum = Number(rule.minimum || 3);
+            const maximum = rule.maximum === '' || rule.maximum == null ? null : Number(rule.maximum);
+            const negated = Array.isArray(rule.blocks) && rule.blocks.includes('not');
+            const description = (negated
+                ? 'Condição invertida · limite ' + minimum + (maximum != null ? '–' + maximum : '+') + ' ' + countUnit
+                : maximum != null
+                ? 'Entre ' + minimum + ' e ' + maximum + ' ' + countUnit
+                : minimum === 1
+                ? 'A partir de 1 aula encontrada'
+                : 'A partir de ' + minimum + ' ' + countUnit) +
+                (filters.length ? ' · ' + filters.join(' · ') : '');
+            const occurrenceIcons = {
+                'teacher-shifts': 'bi-sun',
+                'daily-count': 'bi-calendar2-week',
+                'teacher-daily-count': 'bi-person-lines-fill',
+                'teacher-class': 'bi-calendar2-check',
+                'teacher-overlap': 'bi-intersect',
+                'discipline-gap': 'bi-signpost-split',
+                consecutive: 'bi-view-stacked'
+            };
+            const occurrenceIcon = occurrenceTypes.length > 1
+                ? 'bi-diagram-3'
+                : occurrenceIcons[occurrenceTypes[0]] || 'bi-view-stacked';
+            return '<article class="notification-rule-card' + (rule.enabled === false ? ' is-disabled' : '') + '">' +
+                '<div class="notification-rule-symbol"><i class="bi ' + occurrenceIcon + '" aria-hidden="true"></i></div>' +
+                '<div class="notification-rule-copy"><div class="d-flex flex-wrap align-items-center gap-2"><h3>' + h(rule.title || 'Regra sem nome') + '</h3>' +
+                '<span class="notification-rule-status ' + (rule.enabled === false ? 'is-disabled' : '') + '">' + (rule.enabled === false ? 'Desativada' : 'Ativa') + '</span></div>' +
+                '<p>' + h(negated ? 'Não · ' + typeLabel : typeLabel) + ' · ' + description + '</p><div class="notification-rule-meta"><span><i class="bi bi-play-circle" aria-hidden="true"></i> ' +
+                (rule.action === 'banner' ? 'Somente banner' : 'Banner + alerta') + '</span><span><i class="bi bi-broadcast" aria-hidden="true"></i> ' +
+                (notificationFrequencyMode(rule) === 'every-screen' ? 'Pop-up em toda tela' :
+                    notificationFrequencyMode(rule) === 'grade-entry' ? 'Pop-up ao abrir a Grade' : 'Pop-up ao detectar') +
+                '</span></div><small>' + h(rule.message || '') + '</small></div>' +
+                '<div class="notification-rule-actions"><button class="btn btn-sm btn-outline-secondary" type="button" data-action="edit-notification-rule" data-id="' + h(rule.id) + '" aria-label="Editar ' + h(rule.title) + '" title="Editar"><i class="bi bi-pencil" aria-hidden="true"></i></button>' +
+                '<button class="btn btn-sm btn-outline-secondary" type="button" data-action="toggle-notification-rule" data-id="' + h(rule.id) + '" aria-label="' + (rule.enabled === false ? 'Ativar' : 'Desativar') + ' ' + h(rule.title) + '" title="' + (rule.enabled === false ? 'Ativar' : 'Desativar') + '"><i class="bi ' + (rule.enabled === false ? 'bi-play' : 'bi-pause') + '" aria-hidden="true"></i></button>' +
+                '<button class="btn btn-sm btn-outline-danger" type="button" data-action="delete-notification-rule" data-id="' + h(rule.id) + '" aria-label="Excluir ' + h(rule.title) + '" title="Excluir"><i class="bi bi-trash" aria-hidden="true"></i></button></div></article>';
+        }).join('') : '<div class="notification-empty"><span><i class="bi bi-bell-slash" aria-hidden="true"></i></span><strong>Nenhuma regra por aqui — ainda.</strong><p>Comece com uma das sugestões ou monte sua própria regra para revisar a grade do seu jeito.</p></div>';
+        const pageActions = '<button class="btn btn-sm btn-outline-primary" type="button" data-action="open-notification-demo" data-keep-page-action="true">' +
+            '<i class="bi bi-play-circle me-1" aria-hidden="true"></i>Simular montagem</button>' +
+            '<button class="btn btn-sm btn-danger no-print" type="button" data-action="print-module-pdf" data-print-scope="page" data-print-title="Notificações" title="Na janela de impressão, escolha Salvar como PDF.">' +
+            '<i class="bi bi-file-earmark-pdf me-1" aria-hidden="true"></i>Gerar PDF</button>';
+        return pageHeader('Notificações', 'bi-bell', 'Monte regras visuais para identificar situações importantes na grade, sem precisar escrever código.', pageActions) +
+            '<section class="notification-hero" aria-label="Resumo das notificações"><div class="notification-hero-metrics">' +
+            '<div><strong>' + activeCount + '</strong><span>regras ativas</span></div></div>' +
+            '<div class="notification-hero-owlly"><img src="assets/img/coruja.png" alt="" aria-hidden="true"><span><strong>Owlly está de olho!</strong>' +
+            '<small>Suas regras acompanham a grade por você.</small></span></div></section>' +
+            '<section class="notification-section"><div class="notification-section-heading"><div><span class="notification-section-kicker">Programação visual</span><h2>Monte a regra encaixando blocos</h2></div></div>' +
+            renderNotificationRuleForm(editingRule, rules) + '</section>' +
+            '<section class="notification-section"><div class="notification-section-heading"><div><span class="notification-section-kicker">Personalizadas por você</span><h2>Suas regras</h2></div><span class="notification-rules-count">' + rules.length + '</span></div>' +
+            '<div class="notification-rules-list">' + rulesMarkup + '</div></section>' +
+            '<section class="notification-tips"><i class="bi bi-lightbulb" aria-hidden="true"></i><div><strong>Como os blocos combinam?</strong><p>Escolha E para exigir as duas ocorrências vizinhas ou OU para aceitar qualquer uma; com várias conexões, E é avaliado antes de OU. Os filtros se aplicam a todas as ocorrências. O bloco Não inverte uma ocorrência selecionada. Frequência controla os pop-ups ao detectar a situação, ao abrir a Grade ou em todas as telas; os detalhes permanecem na Grade oficial.</p></div></section>' +
+            renderNotificationDemoDialog();
+    }
+
+    function saveNotificationRule(form) {
+        const data = new FormData(form);
+        const blocks = notificationBuilderOrder(form);
+        const occurrences = notificationOccurrenceTypesFromBlocks(blocks);
+        const logicOperators = data.getAll('logicOperators').map(String);
+        if (!occurrences.length) throw new Error('Adicione ao menos um bloco de ocorrência à regra.');
+        if (logicOperators.length !== Math.max(0, occurrences.length - 1) ||
+            logicOperators.some(function (operator) { return !['and', 'or'].includes(operator); })) {
+            throw new Error('Configure o conector E/OU entre as ocorrências.');
+        }
+        const teacherShiftsOnly = occurrences.length === 1 && occurrences[0] === 'teacher-shifts';
+        const negated = blocks.includes('not');
+        if (negated && occurrences.length !== 1) {
+            throw new Error('O bloco Não precisa ser combinado com exatamente uma ocorrência.');
+        }
+        const hasCountBlock = blocks.includes('count');
+        if (!hasCountBlock && !teacherShiftsOnly) throw new Error('Adicione o bloco Quantidade à regra.');
+        if (!blocks.includes('action')) throw new Error('Adicione o bloco Ação à regra.');
+        const type = occurrences[0];
+        const severity = String(data.get('severity') || 'warning');
+        if (!['warning', 'danger', 'info'].includes(severity)) throw new Error('Selecione um destaque válido.');
+        const id = String(data.get('ruleId') || '');
+        const periods = data.getAll('periods').map(String);
+        const selectedDaysForNegation = data.getAll('daysOfWeek').map(String);
+        if (negated && occurrences[0] === 'teacher-class' &&
+            (!blocks.includes('filter-day') || !selectedDaysForNegation.length)) {
+            throw new Error('Para inverter Professor tem aula, selecione ao menos um dia observado.');
+        }
+        if (teacherShiftsOnly && blocks.includes('filter-period') && periods.length < 2) {
+            throw new Error('Selecione pelo menos dois turnos para definir o limite da ocorrência.');
+        }
+        const minimum = hasCountBlock
+            ? Number(data.get('minimum'))
+            : blocks.includes('filter-period')
+                ? periods.length
+                : Number(data.get('implicitShiftMinimum') || 2);
+        const maximumValue = hasCountBlock ? String(data.get('maximum') || '').trim() : '';
+        const maximum = maximumValue ? Number(maximumValue) : '';
+        const minimumAllowed = occurrences.length === 1 &&
+            (occurrences[0] === 'teacher-class' || (occurrences[0] === 'consecutive' && negated)) ? 1 : 2;
+        const frequencyMode = blocks.includes('frequency')
+            ? String(data.get('frequencyMode') || '')
+            : 'on-detection';
+        const delivery = String(data.get('delivery') || 'toast');
+        if ((hasCountBlock || teacherShiftsOnly) &&
+            (!Number.isInteger(minimum) || minimum < minimumAllowed || minimum > (occurrences.includes('teacher-shifts') ? 3 : 12))) {
+            throw new Error(occurrences.includes('teacher-shifts') && occurrences.length === 1
+                ? 'A quantidade de turnos precisa ser 2 ou 3.'
+                : 'A quantidade mínima precisa estar entre ' + minimumAllowed + ' e 12.');
+        }
+        if (maximumValue && (!Number.isInteger(maximum) || maximum < minimum || maximum > (occurrences.includes('teacher-shifts') ? 3 : 12))) {
+            throw new Error('A quantidade máxima precisa ser um número inteiro igual ou maior que o mínimo.');
+        }
+        if (!['on-detection', 'grade-entry', 'every-screen'].includes(frequencyMode)) throw new Error('Selecione uma frequência de alerta válida.');
+        if (!['toast', 'banner'].includes(delivery)) throw new Error('Selecione uma execução válida para a notificação.');
+        if (periods.some(function (period) { return !['Manhã', 'Tarde', 'Noite'].includes(period); })) {
+            throw new Error('Selecione um turno válido para o filtro de horário.');
+        }
+        const coTeachingMode = blocks.includes('filter-co-teaching') ? String(data.get('coTeachingMode') || '') : '';
+        if (!['', 'with', 'without'].includes(coTeachingMode)) throw new Error('Selecione um filtro de co-docência válido.');
+        const legacySchedule = blocks.includes('schedule');
+        const startAt = blocks.includes('filter-start') || legacySchedule ? String(data.get('startAt') || '') : '';
+        const endAt = blocks.includes('filter-end') || legacySchedule ? String(data.get('endAt') || '') : '';
+        const daysOfWeek = blocks.includes('filter-day') || legacySchedule
+            ? Array.from(new Set(data.getAll('daysOfWeek').map(String)))
+            : [];
+        if (daysOfWeek.some(function (day) { return !DAYS.includes(day); })) {
+            throw new Error('Selecione dias válidos no filtro de dia.');
+        }
+        const dayOfWeek = daysOfWeek.length === 1 ? daysOfWeek[0] : '';
+        if (startAt && endAt && startAt > endAt) throw new Error('O horário inicial precisa ser anterior ao horário final.');
+        const cursoId = blocks.includes('course') ? String(data.get('cursoId') || '') : '';
+        if (cursoId && !readRecords(KEYS.cursos).some(function (course) {
+            return String(course.id) === cursoId;
+        })) {
+            throw new Error('Selecione um curso válido para o filtro.');
+        }
+        const rule = {
+            id: id || 'notification-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8),
+            title: String(data.get('title') || '').trim(),
+            type: type,
+            occurrences: occurrences,
+            logicOperators: logicOperators,
+            blocks: blocks,
+            professorId: blocks.includes('teacher') ? String(data.get('professorId') || '') : '',
+            cursoId: cursoId,
+            turmaId: blocks.includes('class') ? String(data.get('turmaId') || '') : '',
+            disciplinaId: blocks.includes('discipline') ? String(data.get('disciplinaId') || '') : '',
+            dayOfWeek: dayOfWeek,
+            daysOfWeek: daysOfWeek,
+            startAt: startAt,
+            endAt: endAt,
+            periods: blocks.includes('filter-period') || legacySchedule ? periods : [],
+            coTeachingMode: coTeachingMode,
+            minimum: minimum,
+            maximum: maximum,
+            frequencyMode: frequencyMode,
+            repeatMode: frequencyMode === 'grade-entry' ? 'every-entry' : 'once-session',
+            message: String(data.get('message') || '').trim(),
+            severity: severity,
+            action: delivery,
+            enabled: data.has('enabled'),
+            updatedAt: new Date().toISOString()
+        };
+        if (!rule.title) throw new Error('Informe um nome para a regra.');
+        if (!rule.message) throw new Error('Escreva a mensagem que será exibida no alerta.');
+        const rules = readNotificationRules();
+        const existingIndex = rules.findIndex(function (item) { return String(item.id) === id; });
+        if (existingIndex >= 0) rules[existingIndex] = Object.assign({}, rules[existingIndex], rule);
+        else rules.push(rule);
+        localStorage.setItem(notificationStorageKey(), JSON.stringify(rules));
+        notificationEditingId = '';
+        lastScreenNotificationFingerprint = '';
+        render();
+        notify(id ? 'Regra de notificação atualizada.' : 'Regra de notificação adicionada.', 'success');
+    }
+
     function renderReports() {
         const semester = getSemester();
         const state = readSimulation(semester);
@@ -9312,6 +11305,8 @@
         const tutorials = VIDEOS_TUTORIAIS.slice().sort(function (first, second) {
             return Number(second.destaque === true) - Number(first.destaque === true);
         });
+        const quickAccessTutorials = tutorials.filter(function (tutorial) { return tutorial.versao === '2.0'; });
+        const libraryTutorials = tutorials.filter(function (tutorial) { return tutorial.versao !== '2.0'; });
         const categories = ['Todos'].concat(CATEGORIAS_TUTORIAIS);
         if (!categories.includes(tutorialCategoryFilter)) tutorialCategoryFilter = 'Todos';
         const categoryFilters = categories.map(function (category) {
@@ -9319,38 +11314,53 @@
                 '" type="button" data-action="filter-tutorial-category" data-category="' + h(category) +
                 '" aria-pressed="' + String(category === tutorialCategoryFilter) + '">' + h(category) + '</button>';
         }).join('');
-        const cards = tutorials.map(function (tutorial) {
-            const video = tutorialVideoDetails(tutorial.link);
-            const featured = tutorial.destaque === true;
-            const category = String(tutorial.categoria || 'Módulo 1').trim() || 'Módulo 1';
-            const preview = video
-                ? '<button class="tutorial-gallery-thumbnail" type="button" data-action="play-tutorial" data-video-id="' + h(video.videoId) +
-                '" data-video-title="' + h(tutorial.title) + '" data-video-description="' + h(tutorial.description) +
-                '" aria-label="Assistir ' + h(tutorial.title) + '">' +
-                (featured ? '<span class="tutorial-featured-badge"><i class="bi bi-stars" aria-hidden="true"></i> ' + h(category) + '</span>' : '') +
-                '<img src="' + h(video.thumbnail) +
-                '" alt="" loading="lazy"><span class="tutorial-gallery-play"><i class="bi bi-play-fill" aria-hidden="true"></i></span></button>'
-                : '<div class="tutorial-gallery-thumbnail tutorial-gallery-thumbnail-empty" aria-hidden="true"><i class="bi bi-camera-video"></i></div>';
-            const searchText = normalizeCatalogValue(String(tutorial.title || '') + ' ' + String(tutorial.description || ''));
-            return '<article class="tutorial-card' + (featured ? ' is-featured' : '') + '" data-tutorial-category="' +
-                h(category) + '" data-tutorial-search="' + h(searchText) + '">' + preview +
-                '<div class="tutorial-card-content">' +
-                '<h2>' + h(tutorial.title) + '</h2><p>' + h(tutorial.description) + '</p>' +
-                (video ? '' : '<span class="tutorial-unavailable">Link do YouTube inválido ou indisponível.</span>') +
-                '</div></article>';
-        }).join('');
+        function renderTutorialCards(entries) {
+            return entries.map(function (tutorial) {
+                const video = tutorialVideoDetails(tutorial.link);
+                const featured = tutorial.destaque === true;
+                const category = String(tutorial.categoria || 'Módulo 1').trim() || 'Módulo 1';
+                const preview = video
+                    ? '<button class="tutorial-gallery-thumbnail" type="button" data-action="play-tutorial" data-video-id="' + h(video.videoId) +
+                    '" data-video-title="' + h(tutorial.title) + '" data-video-description="' + h(tutorial.description) +
+                    '" aria-label="Assistir ' + h(tutorial.title) + '">' +
+                    (featured ? '<span class="tutorial-featured-badge"><i class="bi bi-stars" aria-hidden="true"></i> ' + h(category) + '</span>' : '') +
+                    '<img src="' + h(video.thumbnail) +
+                    '" alt="" loading="lazy"><span class="tutorial-gallery-play"><i class="bi bi-play-fill" aria-hidden="true"></i></span></button>'
+                    : '<div class="tutorial-gallery-thumbnail tutorial-gallery-thumbnail-empty" aria-hidden="true"><i class="bi bi-camera-video"></i></div>';
+                const searchText = normalizeCatalogValue(String(tutorial.title || '') + ' ' + String(tutorial.description || ''));
+                return '<article class="tutorial-card' + (featured ? ' is-featured' : '') + '" data-tutorial-category="' +
+                    h(category) + '" data-tutorial-search="' + h(searchText) + '">' + preview +
+                    '<div class="tutorial-card-content">' +
+                    '<h2>' + h(tutorial.title) + '</h2><p>' + h(tutorial.description) + '</p>' +
+                    (video ? '' : '<span class="tutorial-unavailable">Link do YouTube inválido ou indisponível.</span>') +
+                    '</div></article>';
+            }).join('');
+        }
+        const quickAccessMarkup = quickAccessTutorials.length
+            ? '<section class="tutorials-quick-access" data-tutorial-section aria-labelledby="tutorials-quick-access-title">' +
+                '<div class="tutorials-quick-access-heading"><div><span class="tutorials-section-eyebrow">Acesso rápido</span>' +
+                '<h2 id="tutorials-quick-access-title">Vídeos da versão 2.0</h2><p>Tutoriais clássicos, reunidos em um só lugar.</p></div>' +
+                '<span class="tutorial-version-badge"><i class="bi bi-archive" aria-hidden="true"></i> Versão 2.0</span></div>' +
+                '<div class="tutorials-grid">' + renderTutorialCards(quickAccessTutorials) + '</div></section>'
+            : '';
+        const libraryMarkup = libraryTutorials.length
+            ? '<section class="tutorials-library" data-tutorial-section aria-labelledby="tutorials-library-title">' +
+                '<div class="tutorials-section-heading"><div><span class="tutorials-section-eyebrow">Biblioteca</span>' +
+                '<h2 id="tutorials-library-title">Mais tutoriais</h2></div></div>' +
+                '<div class="tutorials-grid">' + renderTutorialCards(libraryTutorials) + '</div></section>'
+            : '';
         return pageHeader('Tutoriais', 'bi-play-btn', 'Aprenda a usar o Owltime com vídeos rápidos e orientações passo a passo.', null, null, true) +
             '<section class="tutorials-page">' +
             '<div class="tutorials-section-heading"><div><span class="tutorials-section-eyebrow">Aprenda com a Owlly</span>' +
             '<h2>Vídeos tutoriais</h2><p>Clique em uma miniatura para assistir.</p></div>' +
             '<span class="tutorials-count" id="tutorials-count" aria-live="polite"><i class="bi bi-collection-play" aria-hidden="true"></i> <span>' +
             tutorials.length + (tutorials.length === 1 ? ' vídeo' : ' vídeos') + '</span></span></div>' +
-            (cards
+            (tutorials.length
                 ? '<div class="tutorials-filter-panel"><label class="tutorial-search-field"><i class="bi bi-search" aria-hidden="true"></i>' +
                 '<input id="tutorial-search" type="search" autocomplete="off" placeholder="Buscar por título ou descrição" aria-label="Buscar tutoriais"></label>' +
                 '<div class="tutorial-category-filters" role="group" aria-label="Filtrar tutoriais por módulo">' + categoryFilters + '</div>' +
                 '</div>' +
-                '<div class="tutorials-grid">' + cards + '</div>' +
+                quickAccessMarkup + libraryMarkup +
                 '<p class="tutorials-no-results" id="tutorials-no-results" role="status" hidden>Nenhum tutorial encontrado. Tente outro termo ou assunto.</p>'
                 : '<div class="tutorials-empty"><span><i class="bi bi-camera-video" aria-hidden="true"></i></span><h3>Novos tutoriais em breve</h3><p>Estamos preparando vídeos para ajudar você a aproveitar cada recurso do Owltime.</p></div>') +
             '<dialog class="tutorial-player-dialog" id="tutorial-player-dialog" aria-labelledby="tutorial-player-title">' +
@@ -9376,6 +11386,11 @@
             const matchesSearch = !query || (card.dataset.tutorialSearch || '').includes(query);
             card.hidden = !matchesCategory || !matchesSearch;
             if (!card.hidden) visibleCount += 1;
+        });
+        document.querySelectorAll('[data-tutorial-section]').forEach(function (section) {
+            section.hidden = !Array.from(section.querySelectorAll('.tutorial-card')).some(function (card) {
+                return !card.hidden;
+            });
         });
         noResults.hidden = visibleCount > 0;
         countLabel.textContent = visibleCount + (visibleCount === 1 ? ' vídeo' : ' vídeos');
@@ -9492,11 +11507,10 @@
                 '</h3><p>' + h(step.description) + '</p><ul>' + items + '</ul></div></li>';
         }).join('');
         const releaseUpdates = [
-            'Filtros dinâmicos na Grade oficial: filtre por professor, compare dois docentes e restrinja a visualização a pares de co-docência.',
-            'As indisponibilidades dos professores selecionados aparecem na Grade e acompanham os relatórios e exportações individuais por docente.',
-            'A geração da grade exibe acompanhamento detalhado, incluindo progresso, tempo decorrido e diagnóstico das pendências.',
-            'Os relatórios de geração organizam indicadores, pendências e causas em uma apresentação mais clara, com PDF completo.',
-            'Co-docência considera a disponibilidade dos dois docentes e divide a carga semanal, favorecendo o primeiro professor quando o total é ímpar.'
+            'Notificações gerenciadas por automações visuais: combine ocorrências, filtros, conectores E/OU, negação, quantidade e ação sem escrever código.',
+            'Configure quando os pop-ups aparecem — ao detectar, ao abrir a Grade ou em todas as telas — ou escolha exibir somente o painel de alertas.',
+            'A Grade oficial reúne as ocorrências encontradas com regra, gravidade e contexto; o contador do cabeçalho e o painel recolhível facilitam o acompanhamento.',
+            'Owlly acompanha as regras e aparece nos alertas automáticos para ajudar a identificar as notificações.'
         ];
         const releaseUpdateItems = releaseUpdates.map(function (item) {
             return '<li><i class="bi bi-check-circle-fill" aria-hidden="true"></i><span>' + h(item) + '</span></li>';
@@ -9679,6 +11693,7 @@
             window.location.hash = '#/sobre';
             return;
         }
+        document.body.classList.toggle('laboratory-mode', route === 'laboratorio');
         if (spreadsheetImport && spreadsheetImport.route !== route) spreadsheetImport = null;
         if (route !== 'grade' && route !== 'laboratorio') {
             gradeEditingId = null;
@@ -9686,6 +11701,7 @@
             gradeFocusSlotId = '';
             teacherSubstitutionEditingId = '';
         }
+        if (route !== 'notificacoes') notificationEditingId = '';
         document.querySelectorAll('.side-link').forEach(function (link) {
             link.classList.toggle('active', link.dataset.route === route);
         });
@@ -9701,6 +11717,7 @@
             const activeSemesterDisplay = document.getElementById('active-semester-display');
             if (activeSemesterDisplay) activeSemesterDisplay.innerHTML =
                 '<i class="bi bi-calendar2-week" aria-hidden="true"></i> Semestre ativo: ' + h(getSemester());
+            syncTopbarNotificationCount();
             editing = editing && editing.route === route ? editing : null;
             if (route === 'notas') view.innerHTML = renderNotes();
             else if (specs[route]) view.innerHTML = renderCrud(route);
@@ -9709,6 +11726,7 @@
             else if (route === 'grade') view.innerHTML = renderGrade();
             else if (route === 'laboratorio') view.innerHTML = renderGrade(true);
             else if (route === 'relatorios') view.innerHTML = renderReports();
+            else if (route === 'notificacoes') view.innerHTML = renderNotifications();
             else if (route === 'armazenamento') view.innerHTML = renderStorage();
             else if (route === 'configuracoes') view.innerHTML = renderSettings();
             else if (route === 'sobre') view.innerHTML = renderAbout();
@@ -9744,6 +11762,7 @@
                 });
             }
             alertBox.classList.add('d-none');
+            renderGlobalNotificationPopups(route);
             focusGlobalSearchTarget(route);
         } catch (error) {
             console.error('Falha ao exibir o módulo:', error);
@@ -11658,6 +13677,51 @@
             if (action === 'dismiss-notification') {
                 window.clearTimeout(alertTimer);
                 alertBox.classList.add('d-none');
+            } else if (action === 'edit-notification-rule') {
+                const rule = readNotificationRules().find(function (item) { return String(item.id) === String(button.dataset.id); });
+                if (!rule) throw new Error('A regra selecionada não foi encontrada.');
+                notificationEditingId = String(rule.id);
+                render();
+                const titleInput = document.getElementById('notification-rule-title');
+                if (titleInput) titleInput.focus();
+            } else if (action === 'toggle-notification-rule') {
+                const rules = readNotificationRules();
+                const rule = rules.find(function (item) { return String(item.id) === String(button.dataset.id); });
+                if (!rule) throw new Error('A regra selecionada não foi encontrada.');
+                rule.enabled = rule.enabled === false;
+                rule.updatedAt = new Date().toISOString();
+                localStorage.setItem(notificationStorageKey(), JSON.stringify(rules));
+                lastScreenNotificationFingerprint = '';
+                render();
+            } else if (action === 'delete-notification-rule') {
+                if (!window.confirm('Excluir esta regra de notificação?')) return;
+                const rules = readNotificationRules().filter(function (item) { return String(item.id) !== String(button.dataset.id); });
+                localStorage.setItem(notificationStorageKey(), JSON.stringify(rules));
+                if (String(notificationEditingId) === String(button.dataset.id)) notificationEditingId = '';
+                lastScreenNotificationFingerprint = '';
+                render();
+                notify('Regra de notificação excluída.', 'success');
+            } else if (action === 'cancel-notification-edit') {
+                notificationEditingId = '';
+                render();
+            } else if (action === 'add-notification-block') {
+                addNotificationBlock(button.dataset.blockType);
+            } else if (action === 'remove-notification-block') {
+                removeNotificationBlock(button);
+            } else if (action === 'open-notification-demo') {
+                const dialog = document.getElementById('notification-demo-dialog');
+                if (!dialog) throw new Error('A simulação da montagem não está disponível.');
+                updateNotificationDemo(0);
+                if (!dialog.open) dialog.showModal();
+            } else if (action === 'close-notification-demo') {
+                const dialog = document.getElementById('notification-demo-dialog');
+                if (dialog && dialog.open) dialog.close();
+            } else if (action === 'previous-notification-demo') {
+                updateNotificationDemo(notificationDemoStep - 1);
+            } else if (action === 'next-notification-demo') {
+                updateNotificationDemo(notificationDemoStep + 1);
+            } else if (action === 'restart-notification-demo') {
+                updateNotificationDemo(0);
             } else if (action === 'filter-tutorial-category') {
                 tutorialCategoryFilter = button.dataset.category || 'Todos';
                 document.querySelectorAll('[data-action="filter-tutorial-category"]').forEach(function (filterButton) {
@@ -11777,6 +13841,9 @@
                 render();
             } else if (action === 'toggle-grade-schedule') {
                 gradeScheduleCollapsed = !gradeScheduleCollapsed;
+                render();
+            } else if (action === 'toggle-grade-notifications') {
+                gradeNotificationsCollapsed = !gradeNotificationsCollapsed;
                 render();
             } else if (action === 'open-grade-class-focus') {
                 openGradeClassFocus();
@@ -12248,6 +14315,9 @@
             } else if (form.id === 'slot-protection-form') {
                 event.preventDefault();
                 saveSlotProtection(form);
+            } else if (form.id === 'notification-rule-form') {
+                event.preventDefault();
+                saveNotificationRule(form);
             } else if (form.id === 'sort-apply-form') {
                 event.preventDefault();
                 applySortFromForm(form);
@@ -12263,7 +14333,10 @@
     }
 
     function handleChange(event) {
-        if (event.target.matches('#school-day-summary-teacher-filter')) {
+        if (['periods', 'daysOfWeek'].includes(event.target.name) && event.target.form &&
+            event.target.form.id === 'notification-rule-form') {
+            syncNotificationBuilder(event.target.form);
+        } else if (event.target.matches('#school-day-summary-teacher-filter')) {
             schoolDaySummaryTeacherId = String(event.target.value || '');
             renderSchoolDaySummary();
         } else if (event.target.matches('#laboratory-teacher-schedule-select')) {
@@ -12576,6 +14649,26 @@
     }
 
     function handleDragStart(event) {
+        const route = window.location.hash.replace(/^#\/?/, '').split('/')[0];
+        const palettePiece = event.target.closest('[data-action="add-notification-block"]');
+        if (route === 'notificacoes' && palettePiece && !palettePiece.disabled) {
+            draggedNotificationPalettePiece = palettePiece;
+            event.dataTransfer.setData('application/x-owltime-notification-block', palettePiece.dataset.blockType || '');
+            event.dataTransfer.setData('application/x-owltime-notification-origin', 'palette');
+            event.dataTransfer.effectAllowed = 'copy';
+            palettePiece.classList.add('is-dragging');
+            return;
+        }
+        const dragHandle = event.target.closest('[data-notification-block-drag]');
+        if (route === 'notificacoes' && dragHandle) {
+            draggedNotificationBlock = dragHandle.closest('[data-notification-builder-block]');
+            if (!draggedNotificationBlock) return;
+            event.dataTransfer.setData('application/x-owltime-notification-block', draggedNotificationBlock.dataset.blockType || '');
+            event.dataTransfer.setData('application/x-owltime-notification-origin', 'canvas');
+            event.dataTransfer.effectAllowed = 'move';
+            draggedNotificationBlock.classList.add('is-dragging');
+            return;
+        }
         const note = event.target.closest('.note-card');
         if (note) {
             event.dataTransfer.setData('text/plain', note.dataset.noteId || '');
@@ -12591,6 +14684,13 @@
     }
 
     function handleDragEnd(event) {
+        if (draggedNotificationBlock) draggedNotificationBlock.classList.remove('is-dragging');
+        if (draggedNotificationPalettePiece) draggedNotificationPalettePiece.classList.remove('is-dragging');
+        draggedNotificationBlock = null;
+        draggedNotificationPalettePiece = null;
+        document.querySelectorAll('#notification-block-list.is-drop-target, .notification-builder-block.is-drop-before').forEach(function (target) {
+            target.classList.remove('is-drop-target', 'is-drop-before');
+        });
         const note = event.target.closest('.note-card');
         if (note) note.classList.remove('is-dragging');
         document.querySelectorAll('.notes-column-body.is-drop-target').forEach(function (target) {
@@ -12602,6 +14702,16 @@
     }
 
     function handleDragOver(event) {
+        const blockList = event.target.closest('#notification-block-list');
+        if (blockList && window.location.hash.replace(/^#\/?/, '').split('/')[0] === 'notificacoes' &&
+            Array.from(event.dataTransfer.types).includes('application/x-owltime-notification-block')) {
+            event.preventDefault();
+            event.dataTransfer.dropEffect = event.dataTransfer.getData('application/x-owltime-notification-origin') === 'canvas' ? 'move' : 'copy';
+            blockList.classList.add('is-drop-target');
+            const targetBlock = event.target.closest('[data-notification-builder-block]');
+            if (targetBlock) targetBlock.classList.add('is-drop-before');
+            return;
+        }
         const noteTarget = event.target.closest('.notes-column-body[data-note-status]');
         if (noteTarget && Array.from(event.dataTransfer.types).includes('text/plain')) {
             event.preventDefault();
@@ -12618,6 +14728,10 @@
     }
 
     function handleDragLeave(event) {
+        const blockList = event.target.closest('#notification-block-list');
+        if (blockList && !blockList.contains(event.relatedTarget)) blockList.classList.remove('is-drop-target');
+        const blockTarget = event.target.closest('[data-notification-builder-block]');
+        if (blockTarget && !blockTarget.contains(event.relatedTarget)) blockTarget.classList.remove('is-drop-before');
         const noteTarget = event.target.closest('.notes-column-body[data-note-status]');
         if (noteTarget && !noteTarget.contains(event.relatedTarget)) noteTarget.classList.remove('is-drop-target');
         const target = event.target.closest('td[data-drop-class-id]');
@@ -12625,6 +14739,24 @@
     }
 
     function handleDrop(event) {
+        const blockList = event.target.closest('#notification-block-list');
+        if (blockList && window.location.hash.replace(/^#\/?/, '').split('/')[0] === 'notificacoes' &&
+            Array.from(event.dataTransfer.types).includes('application/x-owltime-notification-block')) {
+            event.preventDefault();
+            blockList.classList.remove('is-drop-target');
+            document.querySelectorAll('.notification-builder-block.is-drop-before').forEach(function (block) {
+                block.classList.remove('is-drop-before');
+            });
+            const targetBlock = event.target.closest('[data-notification-builder-block]');
+            const origin = event.dataTransfer.getData('application/x-owltime-notification-origin');
+            const blockType = event.dataTransfer.getData('application/x-owltime-notification-block');
+            if (origin === 'canvas' && draggedNotificationBlock) {
+                moveNotificationBuilderBlock(draggedNotificationBlock, targetBlock, 'before');
+            } else if (origin === 'palette') {
+                addNotificationBlock(blockType, targetBlock);
+            }
+            return;
+        }
         const noteTarget = event.target.closest('.notes-column-body[data-note-status]');
         if (noteTarget) {
             event.preventDefault();
@@ -12791,7 +14923,8 @@
     window.addEventListener('hashchange', function () {
         editing = null;
         catalogImport = null;
-        if (window.location.hash.replace(/^#\/?/, '').split('/')[0] === 'disponibilidade') {
+        const route = window.location.hash.replace(/^#\/?/, '').split('/')[0];
+        if (route === 'disponibilidade') {
             availabilitySemester = getSemester();
         }
         render();

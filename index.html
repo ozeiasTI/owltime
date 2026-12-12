@@ -45,6 +45,11 @@
                     <i class="bi bi-info-circle" aria-hidden="true"></i><span>Sobre</span>
                 </a>
             </nav>
+            <a class="topbar-notifications-link" href="#/grade" id="topbar-notifications-link"
+                aria-label="Abrir Grade oficial" title="Alertas da Grade oficial">
+                <i class="bi bi-bell-fill" aria-hidden="true"></i>
+                <span class="topbar-notification-count" id="topbar-notification-count" aria-hidden="true" hidden>0</span>
+            </a>
             <span class="active-semester-display" id="active-semester-display">
                 <i class="bi bi-calendar2-week" aria-hidden="true"></i> Semestre ativo
             </span>
@@ -82,10 +87,13 @@
             <a class="side-link" href="#/grade" data-route="grade"><i class="bi bi-calendar3"></i> Grade oficial</a>
             <a class="side-link" href="#/relatorios" data-route="relatorios"><i class="bi bi-bar-chart"></i>
                 Relatórios</a>
+            <a class="side-link" href="#/notificacoes" data-route="notificacoes"><i class="bi bi-bell"></i>
+                Notificações</a>
         </aside>
 
         <main class="main-content">
             <div id="app-alert" class="app-notification d-none" role="alert" aria-live="assertive" aria-atomic="true">
+                <img class="app-notification-mascot" src="assets/img/coruja.png" alt="" aria-hidden="true" hidden>
                 <span id="app-alert-message"></span>
                 <button class="app-notification-dismiss" type="button" data-action="dismiss-notification"
                     aria-label="Fechar notificação"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
