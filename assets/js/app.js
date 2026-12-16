@@ -13585,9 +13585,6 @@
             const classProtections = type === 'turma'
                 ? protections.filter(function (protection) { return String(protection.turma_id) === String(item.id); })
                 : [];
-            const teacherAvailability = type === 'professor'
-                ? renderTeacherAvailabilitySummary([item.id], slots)
-                : '';
             const grid = protectedOnly && !classProtections.length
                 ? '<div class="empty-state">Nenhum horário protegido cadastrado para esta turma neste semestre.</div>'
                 : renderWeeklyGrid(
@@ -13596,7 +13593,6 @@
                 );
             const sectionTitle = type === 'turma' ? item.nome : item.nome;
             return '<section class="pdf-schedule-section"><h2>' + h(sectionTitle) + '</h2>' + grid +
-                teacherAvailability +
                 '<footer class="pdf-footer">' + (protectedOnly
                     ? classProtections.length + (classProtections.length === 1 ? ' horário protegido' : ' horários protegidos')
                     : assignments.length + (type === 'codocencia' ? ' aula(s) compartilhada(s)' : ' aula(s) na grade') +
@@ -13631,7 +13627,6 @@
             '.pdf-header{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:3px solid #1d4e89;padding-bottom:14px;margin-bottom:20px}' +
             '.pdf-brand{font-size:12px;font-weight:700;letter-spacing:.12em;color:#1d4e89;text-transform:uppercase}.pdf-header h1{margin:8px 0 4px;font-size:25px}' +
             '.pdf-header p{margin:0;color:#64748b}.pdf-meta{text-align:right;color:#64748b;font-size:12px;line-height:1.7}.pdf-schedule-section{break-after:page;page-break-after:always}.pdf-schedule-section:last-child{break-after:auto;page-break-after:auto}.pdf-schedule-section h2{margin:0 0 12px;color:#23486f;font-size:20px}.empty-state{padding:24px;color:#64748b;text-align:center}' +
-            '.teacher-availability-summary{margin:12px 0;padding:10px 12px;border:1px solid #f0d7a8;border-left:4px solid #d59a32;border-radius:6px;color:#624e1e;background:#fffaf0}.teacher-availability-summary h3{margin:0 0 7px;font-size:13px}.teacher-availability-list{display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:0;list-style:none}.teacher-availability-item{min-width:220px;padding:7px 9px;border:1px solid #efe5ce;border-radius:5px;background:#fff;font-size:11px}.teacher-availability-item>strong{display:block;margin-bottom:3px;color:#243b53}.teacher-availability-item ul{margin:0;padding-left:16px;color:#8b3b32}' +
             '.table-responsive{width:100%}.grade-table{width:100%;border-collapse:collapse;table-layout:fixed}.grade-table th,.grade-table td{border:1px solid #cbd5e1;padding:8px;text-align:center;vertical-align:middle}' +
             '.grade-table thead th{background:#edf4fc;color:#23486f;font-size:11px;text-transform:uppercase}.grade-table tbody th{width:70px;background:#f7f9fc;font-size:12px;white-space:nowrap}' +
             '.grade-table td{height:76px}.grade-cell-entries{display:grid;gap:4px}.grade-entry{display:block;width:100%;padding:8px;border:0;border-radius:6px;color:#20436b;background:var(--grade-subject-color,#eaf3fc);font-size:12px;line-height:1.35;text-align:left;break-inside:avoid}.grade-protection-entry{display:grid;gap:3px;padding:8px;border:1px solid #e6a3a8;border-left:4px solid #c74750;border-radius:6px;color:#8f2933;background:#fdeced;font-size:12px;line-height:1.35}.grade-protection-entry small{color:#a34a52;font-size:10px}' +
