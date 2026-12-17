@@ -32,7 +32,122 @@
     const MENU_PREFERENCE_KEY = 'owltime_menu_modo_v1';
     const DENSITY_PREFERENCE_KEY = 'owltime_densidade_interface_v1';
     const CURSOR_PREFERENCE_KEY = 'owltime_ponteiro_v1';
+    const FESTIVITY_DISMISS_KEY = 'owltime_owlly_festividade_exibida_v1';
     const DEFAULT_THEME_COLOR = '#7E5EF2';
+    const FESTIVITY_MONTH_NAMES = [
+        'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
+        'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'
+    ];
+    const FESTIVITIES = [
+        {
+            month: 1,
+            title: 'Ano-Novo',
+            file: 'owlly-festividade-01-ano-novo.png',
+            greeting: 'Feliz Ano-Novo',
+            day: 1,
+            description: 'O começo de um novo ano é uma oportunidade para refletir sobre o que aprendemos e planejar novos objetivos. Cada pessoa e cultura pode celebrar essa passagem de um jeito diferente.',
+            featured: true
+        },
+        {
+            month: 2,
+            title: 'Carnaval',
+            file: 'owlly-festividade-02-carnaval.png',
+            greeting: 'Feliz Carnaval',
+            dateRule: 'carnival',
+            description: 'O Carnaval reúne expressões culturais diversas, como música, dança, fantasias e festas populares. Conhecer suas tradições ajuda a valorizar a diversidade cultural do Brasil.',
+            featured: true
+        },
+        {
+            month: 3,
+            title: 'Dia Internacional da Mulher',
+            file: 'owlly-festividade-03-dia-internacional-da-mulher.png',
+            greeting: 'Feliz Dia da Mulher',
+            day: 8,
+            description: 'Celebrado em 8 de março, o Dia Internacional da Mulher destaca a história das lutas por direitos e igualdade. É uma oportunidade para reconhecer as contribuições das mulheres e refletir sobre respeito e equidade.',
+            featured: true
+        },
+        {
+            month: 4,
+            title: 'Páscoa',
+            file: 'owlly-festividade-04-pascoa.png',
+            greeting: 'Feliz Páscoa',
+            dateRule: 'easter',
+            description: 'A Páscoa tem significados religiosos e culturais diferentes para muitas comunidades. É um bom momento para aprender sobre respeito, convivência e diversidade de tradições.',
+            featured: true
+        },
+        {
+            month: 5,
+            title: 'Dia das Mães',
+            file: 'owlly-festividade-05-dia-das-maes.png',
+            greeting: 'Feliz Dia das Mães',
+            dateRule: 'second-sunday',
+            description: 'A data convida a reconhecer o cuidado e o afeto de mães e de outras pessoas que exercem esse papel. Há muitas formas de família e todas merecem respeito.',
+            featured: true
+        },
+        {
+            month: 6,
+            title: 'Festa Junina',
+            file: 'owlly-festividade-06-festa-junina.png',
+            greeting: 'Feliz São João',
+            day: 24,
+            description: 'As festas juninas celebram tradições populares brasileiras com música, danças, comidas e brincadeiras. Seus costumes também contam histórias das comunidades e regiões do país.',
+            featured: true
+        },
+        {
+            month: 7,
+            title: 'Dia do Chocolate',
+            file: 'owlly-festividade-07-chocolate.jpeg',
+            greeting: 'Feliz Dia do Chocolate',
+            day: 7,
+            description: 'O cacau é originário das Américas e foi cultivado por povos originários muito antes de o chocolate se popularizar no mundo. Conhecer essa história também valoriza os saberes indígenas e a origem dos alimentos.',
+            featured: true
+        },
+        {
+            month: 8,
+            title: 'Dia dos Pais',
+            file: 'owlly-festividade-08-dia-dos-pais.png',
+            greeting: 'Feliz Dia dos Pais',
+            dateRule: 'second-sunday',
+            description: 'A data reconhece o carinho e o cuidado de pais e de outras pessoas que fazem parte da vida familiar. Existem diferentes configurações de família, todas dignas de acolhimento.',
+            featured: true
+        },
+        {
+            month: 9,
+            title: 'Independência do Brasil',
+            file: 'owlly-festividade-09-independencia-do-brasil.png',
+            greeting: 'Independência do Brasil',
+            day: 7,
+            description: 'No dia 7 de setembro lembramos a Independência do Brasil, proclamada em 1822. Estudar esse processo ajuda a compreender a história do país e os caminhos para construir cidadania.',
+            featured: true
+        },
+        {
+            month: 10,
+            title: 'Halloween',
+            file: 'owlly-festividade-10-halloween.png',
+            greeting: 'Feliz Halloween',
+            day: 31,
+            description: 'O Halloween é uma celebração de origem antiga que ganhou diferentes costumes pelo mundo. Comparar essas tradições é uma forma divertida de conhecer outras culturas.',
+            featured: true
+        },
+        {
+            month: 11,
+            title: 'Consciência Negra',
+            file: 'owlly-festividade-11-consciencia-negra.jpeg',
+            greeting: 'Consciência Negra',
+            day: 20,
+            description: 'O Dia da Consciência Negra, em 20 de novembro, homenageia a história e a resistência da população negra no Brasil. A data convida a aprender sobre culturas afro-brasileiras e a combater o racismo.',
+            featured: true
+        },
+        {
+            month: 12,
+            title: 'Natal',
+            file: 'owlly-festividade-12-natal.png',
+            greeting: 'Feliz Natal',
+            day: 25,
+            description: 'O Natal é celebrado de maneiras diversas, com significados religiosos, culturais e familiares. Solidariedade e generosidade são valores que muitas pessoas associam a este período.',
+            featured: true
+        }
+    ];
     const THEME_COLORS = [
         { value: '#F24B6A', label: 'Rosa intenso' },
         { value: '#000000', label: 'Preto' },
@@ -1281,6 +1396,72 @@
         return specs[route] ? specs[route].title : 'Página';
     }
 
+    function updateTopbarContext(route) {
+        const label = document.getElementById('topbar-current-page-label');
+        const dateElement = document.getElementById('topbar-current-date');
+        const dayElement = document.getElementById('topbar-current-date-day');
+        const monthElement = document.getElementById('topbar-current-date-month');
+        const pageLabels = {
+            dashboard: 'Painel',
+            grade: 'Grade oficial',
+            laboratorio: 'Laboratório',
+            ninho: 'Ninho',
+            relatorios: 'Relatórios',
+            armazenamento: 'Armazenamento',
+            configuracoes: 'Configurações',
+            sobre: 'Sobre',
+            tutoriais: 'Tutoriais'
+        };
+        const currentDate = new Date();
+        if (label) label.textContent = pageLabels[route] || (specs[route] ? specs[route].title : 'Página');
+        if (dayElement) dayElement.textContent = String(currentDate.getDate()).padStart(2, '0');
+        if (monthElement) {
+            monthElement.textContent = currentDate.toLocaleDateString('pt-BR', { month: 'short' }).replace('.', '');
+        }
+        if (dateElement) {
+            dateElement.dateTime = [
+                currentDate.getFullYear(),
+                String(currentDate.getMonth() + 1).padStart(2, '0'),
+                String(currentDate.getDate()).padStart(2, '0')
+            ].join('-');
+            dateElement.setAttribute('aria-label', 'Data atual: ' + currentDate.toLocaleDateString('pt-BR'));
+        }
+    }
+
+    function showDailyOwllyFestivity() {
+        const dialog = document.getElementById('owlly-festivity-dialog');
+        const month = new Date().getMonth() + 1;
+        const festivity = FESTIVITIES.find(function (entry) {
+            return entry.month === month && entry.featured;
+        });
+        if (!dialog || !festivity) return;
+
+        const today = new Date();
+        const dateKey = [
+            today.getFullYear(),
+            String(today.getMonth() + 1).padStart(2, '0'),
+            String(today.getDate()).padStart(2, '0')
+        ].join('-');
+        if (localStorage.getItem(FESTIVITY_DISMISS_KEY) === dateKey) return;
+
+        const image = document.getElementById('owlly-festivity-image');
+        const monthLabel = document.getElementById('owlly-festivity-month');
+        const title = document.getElementById('owlly-festivity-title');
+        const description = document.getElementById('owlly-festivity-description');
+        if (!image || !monthLabel || !title || !description) {
+            throw new Error('A mensagem festiva da Owlly não está configurada corretamente.');
+        }
+        image.src = 'assets/img/festividades/' + festivity.file;
+        image.alt = 'Owlly: ' + festivity.title;
+        monthLabel.textContent = FESTIVITY_MONTH_NAMES[month - 1];
+        title.textContent = festivity.title;
+        description.textContent = festivity.description;
+        dialog.addEventListener('close', function () {
+            localStorage.setItem(FESTIVITY_DISMISS_KEY, dateKey);
+        }, { once: true });
+        dialog.showModal();
+    }
+
     function createPageActionButton(action, label, icon) {
         const button = document.createElement('button');
         button.type = 'button';
@@ -1366,6 +1547,19 @@
             pdfButton.classList.add('btn-danger');
             actions.push(pdfButton);
         }
+        const currentRoute = window.location.hash.replace(/^#\/?/, '').split('/')[0] || 'dashboard';
+        if (currentRoute !== 'grade' && currentRoute !== 'laboratorio' && currentRoute !== 'ninho') {
+            const ninhoLink = document.createElement('a');
+            ninhoLink.className = 'btn btn-sm btn-outline-primary';
+            ninhoLink.href = '#/ninho';
+            ninhoLink.setAttribute('aria-label', 'Abrir Ninho');
+            const ninhoIcon = document.createElement('i');
+            ninhoIcon.className = 'bi bi-house-heart me-1';
+            ninhoIcon.setAttribute('aria-hidden', 'true');
+            ninhoLink.appendChild(ninhoIcon);
+            ninhoLink.appendChild(document.createTextNode('Ninho'));
+            actions.push(ninhoLink);
+        }
         globalActions.forEach(function (action) {
             if (!actions.includes(action)) actions.push(action);
         });
@@ -1436,11 +1630,53 @@
             (collapsed ? ' hidden' : '') + '>' + content + '</div>';
     }
 
+    function getFestivityCaption(festivity) {
+        const year = new Date().getFullYear();
+        let date;
+        if (festivity.dateRule === 'easter' || festivity.dateRule === 'carnival') {
+            const a = year % 19;
+            const b = Math.floor(year / 100);
+            const c = year % 100;
+            const d = Math.floor(b / 4);
+            const e = b % 4;
+            const f = Math.floor((b + 8) / 25);
+            const g = Math.floor((b - f + 1) / 3);
+            const hValue = (19 * a + b - d - g + 15) % 30;
+            const i = Math.floor(c / 4);
+            const k = c % 4;
+            const l = (32 + 2 * e + 2 * i - hValue - k) % 7;
+            const m = Math.floor((a + 11 * hValue + 22 * l) / 451);
+            const easterMonth = Math.floor((hValue + l - 7 * m + 114) / 31);
+            const easterDay = ((hValue + l - 7 * m + 114) % 31) + 1;
+            date = new Date(year, easterMonth - 1, easterDay);
+            if (festivity.dateRule === 'carnival') date.setDate(date.getDate() - 47);
+        } else if (festivity.dateRule === 'second-sunday') {
+            const firstOfMonth = new Date(year, festivity.month - 1, 1);
+            const firstSunday = 1 + ((7 - firstOfMonth.getDay()) % 7);
+            date = new Date(year, festivity.month - 1, firstSunday + 7);
+        } else {
+            date = new Date(year, festivity.month - 1, festivity.day);
+        }
+        return festivity.greeting + ' · ' +
+            String(date.getDate()).padStart(2, '0') + '/' +
+            String(date.getMonth() + 1).padStart(2, '0');
+    }
+
     function renderDashboard() {
         const gradeState = readSimulation(getSemester());
         const lastGeneration = gradeState.lastGenerationReport;
         const semester = getSemester();
         const today = declarationDateValue(new Date());
+        const monthlyFestivity = FESTIVITIES.find(function (entry) {
+            return entry.month === new Date().getMonth() + 1 && entry.featured;
+        });
+        const monthlyMascotSrc = monthlyFestivity
+            ? 'assets/img/festividades/' + monthlyFestivity.file
+            : 'assets/img/coruja.png';
+        const monthlyMascotAlt = monthlyFestivity
+            ? 'Owlly: ' + monthlyFestivity.title
+            : 'Owlly';
+        const monthlyMascotCaption = monthlyFestivity ? getFestivityCaption(monthlyFestivity) : '';
         const activeSubstitutions = readRecords(KEYS.substituicoes).filter(function (record) {
             return String(record.semestre_letivo || semester) === semester &&
                 String(record.data_inicio || '') <= today &&
@@ -1542,14 +1778,16 @@
                 '<a href="mailto:' + h(person.email) + '"><i class="bi bi-envelope" aria-hidden="true"></i>' + h(person.email) + '</a></div></div>';
         }).join('');
         return '<section class="dashboard-welcome"><div class="dashboard-welcome-brand"><div class="dashboard-welcome-brand-art">' +
-            '<img class="dashboard-welcome-logo" src="assets/img/logo.png" alt="Logo do Owltime">' +
-            '<figure class="dashboard-welcome-mascot"><img src="assets/img/coruja.png" alt="Owlly, mascote coruja do Owltime">' +
-            '<figcaption>Owlly</figcaption></figure>' +
+            '<figure class="dashboard-welcome-monthly-art"><img class="dashboard-welcome-month-mascot" src="' + h(monthlyMascotSrc) +
+            '" alt="' + h(monthlyMascotAlt) + '">' +
+            (monthlyMascotCaption ? '<figcaption>' + h(monthlyMascotCaption) + '</figcaption>' : '') + '</figure>' +
             '</div>' +
             '<div class="dashboard-welcome-copy"><span class="dashboard-eyebrow"><i class="bi bi-stars me-1" aria-hidden="true"></i>Gestão escolar em um só lugar</span>' +
             '<h1>Olá, seja bem-vindo ao Owltime</h1><p>Organize os dados da escola, planeje as aulas e acompanhe a montagem da grade.</p>' +
             '<div class="dashboard-welcome-meta"><span class="dashboard-semester"><i class="bi bi-calendar2-week me-1" aria-hidden="true"></i>Semestre ativo · ' + h(getSemester()) + '</span>' +
-            '<span class="dashboard-version-pill"><i class="bi bi-stars me-1" aria-hidden="true"></i>Versão ' + h(APP_VERSION) + '</span></div></div>' +
+            '<span class="dashboard-version-group"><a class="dashboard-ninho-link" href="#/ninho"><i class="bi bi-house-heart me-1" aria-hidden="true"></i>Ninho</a>' +
+            '<span class="dashboard-version-pill"><i class="bi bi-stars me-1" aria-hidden="true"></i>Versão ' + h(APP_VERSION) + '</span></span>' +
+            '<span class="dashboard-updated-pill"><i class="bi bi-calendar-check me-1" aria-hidden="true"></i>Última atualização · 16/12/2026</span></div></div>' +
             '</div><div class="dashboard-welcome-side"><div class="dashboard-team"><span>Conheça nossa equipe · passe o mouse</span><div class="dashboard-team-photos">' +
             dashboardTeamMembers + '</div></div><div class="dashboard-welcome-actions"><a class="btn btn-light" href="#/grade"><i class="bi bi-calendar3 me-1" aria-hidden="true"></i>Abrir grade</a>' +
             '</div></div></section>' +
@@ -1649,7 +1887,24 @@
                 h(src) + '" download="' + h(wallpaper.file) + '" aria-label="Baixar ' + h(wallpaper.title) + ' em PNG">' +
                 '<i class="bi bi-download" aria-hidden="true"></i><span>Baixar PNG</span></a></div></article>';
         }).join('');
-        return pageHeader('Ninho', 'bi-house-heart', 'Um espaço para encontrar e baixar a identidade visual e os papéis de parede do Owltime.', '', 'page', true) +
+        const festivityMonthCards = FESTIVITY_MONTH_NAMES.map(function (monthName, index) {
+            const month = index + 1;
+            const entries = FESTIVITIES.filter(function (festivity) { return festivity.month === month; });
+            const cards = entries.map(function (festivity) {
+                const src = 'assets/img/festividades/' + festivity.file;
+                return '<article class="ninho-festivity-card"><button class="ninho-festivity-preview" type="button" data-action="open-ninho-image" data-image-src="' +
+                    h(src) + '" data-image-alt="' + h(festivity.title) + '" data-image-caption="' + h(festivity.title) +
+                    '" aria-label="Ampliar imagem: ' + h(festivity.title) + '" title="' + h(festivity.title) +
+                    '"><img src="' + h(src) + '" alt="" loading="lazy"></button>' +
+                    '<a class="ninho-festivity-download" href="' + h(src) + '" download="' + h(festivity.file) +
+                    '" aria-label="Baixar imagem: ' + h(festivity.title) + '" title="Baixar imagem">' +
+                    '<i class="bi bi-download" aria-hidden="true"></i></a></article>';
+            }).join('');
+            return '<article class="ninho-festivity-month' + (month === new Date().getMonth() + 1 ? ' is-current-month' : '') +
+                '" aria-label="Calendário de ' + h(monthName) + '" data-month="' + String(month).padStart(2, '0') +
+                '">' + cards + '</article>';
+        }).join('');
+        return pageHeader('Ninho', 'bi-house-heart', 'Um espaço para aprender, explorar o calendário da Owlly e baixar as imagens do Owltime.', '', 'page', true) +
             '<section class="ninho-page"><section class="ninho-hero"><div class="ninho-hero-copy">' +
             '<span class="ninho-eyebrow"><i class="bi bi-stars me-1" aria-hidden="true"></i>O cantinho da Owlly</span>' +
             '<h2>Bem-vindo ao Ninho</h2><p>Leve um pedacinho do Owltime com você. Baixe a logo, conheça a Owlly e escolha um papel de parede para seu celular ou computador.</p>' +
@@ -1667,6 +1922,10 @@
             '<ol class="ninho-planning-steps">' + planningStepCards + '</ol>' +
             '<div class="ninho-planning-importance"><i class="bi bi-lightbulb-fill" aria-hidden="true"></i>' +
             '<p><strong>Por que planejar?</strong> Ajuda a evitar choques de horários, distribuir melhor a carga docente, reduzir retrabalho e garantir as aulas das turmas.</p></div></section>' +
+            '<section class="ninho-festivities-section" aria-labelledby="ninho-festivities-title"><div class="ninho-section-heading">' +
+            '<span class="ninho-section-icon"><i class="bi bi-calendar-heart" aria-hidden="true"></i></span><div>' +
+            '<h2 id="ninho-festivities-title">Calendário da Owlly</h2></div></div>' +
+            '<div class="ninho-festivity-calendar">' + festivityMonthCards + '</div></section>' +
             '<section class="ninho-brand-section" aria-labelledby="ninho-brand-title"><div class="ninho-section-heading">' +
             '<span class="ninho-section-icon"><i class="bi bi-gem" aria-hidden="true"></i></span><div>' +
             '<h2 id="ninho-brand-title">Logo e mascote</h2><p>Arquivos oficiais do Owltime disponíveis para baixar.</p></div></div>' +
@@ -11693,6 +11952,7 @@
             window.location.hash = '#/sobre';
             return;
         }
+        updateTopbarContext(route);
         document.body.classList.toggle('laboratory-mode', route === 'laboratorio');
         if (spreadsheetImport && spreadsheetImport.route !== route) spreadsheetImport = null;
         if (route !== 'grade' && route !== 'laboratorio') {
@@ -13658,7 +13918,8 @@
             }
             return;
         }
-        if (event.target.id === 'ninho-lightbox' || event.target.id === 'ninho-guide-dialog') {
+        if (event.target.id === 'ninho-lightbox' || event.target.id === 'ninho-guide-dialog' ||
+            event.target.id === 'owlly-festivity-dialog') {
             event.target.close();
             return;
         }
@@ -13760,6 +14021,9 @@
                 if (!pageActionWheelDialog.open) pageActionWheelDialog.showModal();
             } else if (action === 'close-page-action-wheel') {
                 if (pageActionWheelDialog && pageActionWheelDialog.open) pageActionWheelDialog.close();
+            } else if (action === 'close-owlly-festivity') {
+                const dialog = document.getElementById('owlly-festivity-dialog');
+                if (dialog && dialog.open) dialog.close();
             } else if (action === 'open-global-search-result') {
                 openGlobalSearchResult(button);
             } else if (action === 'open-ninho-guide') {
@@ -13788,7 +14052,8 @@
                 const source = button.dataset.imageSrc || '';
                 if (!dialog || !image || !caption ||
                     (!/^assets\/img\/(?:logo|coruja)\.png$/.test(source) &&
-                        !/^assets\/img\/galeria\/[a-z0-9_-]+\.png$/i.test(source))) {
+                        !/^assets\/img\/galeria\/[a-z0-9_-]+\.png$/i.test(source) &&
+                        !/^assets\/img\/festividades\/owlly-festividade-[a-z0-9_-]+\.(?:png|jpe?g)$/i.test(source))) {
                     throw new Error('Não foi possível abrir esta imagem do Ninho.');
                 }
                 image.src = source;
@@ -14926,4 +15191,5 @@
     });
     if (!window.location.hash) window.location.hash = '#/dashboard';
     render();
+    showDailyOwllyFestivity();
 })();

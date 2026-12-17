@@ -28,10 +28,15 @@
             </a>
         </div>
         <div class="topbar-right">
+            <span class="topbar-current-page" aria-label="Módulo atual">
+                <i class="bi bi-grid-1x2" aria-hidden="true"></i>
+                <span id="topbar-current-page-label">Painel</span>
+            </span>
+            <time class="topbar-current-date" id="topbar-current-date" aria-label="Data atual">
+                <span class="topbar-current-date-day" id="topbar-current-date-day"></span>
+                <span class="topbar-current-date-month" id="topbar-current-date-month"></span>
+            </time>
             <nav class="topbar-navigation" aria-label="Navegação do sistema">
-                <a class="topbar-nav-link topbar-nav-link-ninho" href="#/ninho" data-route="ninho">
-                    <i class="bi bi-house-heart" aria-hidden="true"></i><span>Ninho</span>
-                </a>
                 <a class="topbar-nav-link" href="#/tutoriais" data-route="tutoriais">
                     <i class="bi bi-play-btn" aria-hidden="true"></i><span>Tutoriais</span>
                 </a>
@@ -142,6 +147,22 @@
                 <i class="bi bi-lightning-charge"></i>
                 <span>Ações</span>
             </div>
+        </div>
+    </dialog>
+
+    <dialog class="owlly-festivity-dialog no-print" id="owlly-festivity-dialog"
+        aria-labelledby="owlly-festivity-title">
+        <div class="owlly-festivity-header">
+            <span class="owlly-festivity-month" id="owlly-festivity-month"></span>
+            <button type="button" class="btn-close" data-action="close-owlly-festivity"
+                aria-label="Fechar mensagem da Owlly"></button>
+        </div>
+        <img class="owlly-festivity-image" id="owlly-festivity-image" src="" alt="">
+        <div class="owlly-festivity-copy">
+            <span class="owlly-festivity-eyebrow"><i class="bi bi-stars" aria-hidden="true"></i> Calendário da Owlly</span>
+            <h2 id="owlly-festivity-title"></h2>
+            <p id="owlly-festivity-description"></p>
+            <button type="button" class="btn btn-primary" data-action="close-owlly-festivity">Entendi!</button>
         </div>
     </dialog>
 
